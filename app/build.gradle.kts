@@ -23,7 +23,12 @@ android {
         val repo = System.getenv("GITHUB_REPOSITORY").orEmpty().split("/")
         val invite = if (repo.size == 2) "https://${repo[0].lowercase()}.github.io/${repo[1]}/?c=" else ""
         buildConfigField("String", "INVITE", "\"$invite\"")
+        // The live-video engine comes per processor type. These two cover every phone; the test phone on GitHub needs x86_64.
+        ndk { abiFilters += (System.getenv("GHUNJA_ABIS") ?: "arm64-v8a,armeabi-v7a").split(",") }
     }
+
+    // Packed inside the app file, so the download stays small.
+    packaging { jniLibs { useLegacyPackaging = true } }
 
     signingConfigs {
         if (keyFile.exists()) create("release") {
@@ -60,6 +65,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
     implementation("androidx.media3:media3-transformer:1.5.1")
     implementation("androidx.media3:media3-effect:1.5.1")
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")

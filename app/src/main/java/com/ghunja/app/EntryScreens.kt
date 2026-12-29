@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -104,7 +105,7 @@ fun HomeScreen(ui: Ui, go: (Page) -> Unit) = Sheet {
     }
     Spacer(Modifier.weight(1f))
     Column(Modifier.padding(24.dp, 0.dp, 24.dp, 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        val chats = remember { Core.chats().isNotEmpty() }
+        val chats = remember(ui.lasts) { Core.chats().isNotEmpty() }
         if (chats) Row(
             Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button) { go(Page.Chats) },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -113,20 +114,45 @@ fun HomeScreen(ui: Ui, go: (Page) -> Unit) = Sheet {
             Txt("الشات المحفوظ", T.label, Modifier.weight(1f))
             Icon(Ic.next, C0.grey, 20.dp)
         }
-        ui.last?.let { last ->
-            Txt("آخر جلسة", T.subtitle)
-            Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(C0.ink).clickable(role = Role.Button) { Core.create(last.media) }
-            ) {
-                Scene(Modifier.fillMaxWidth().height(152.dp))
-                Row(Modifier.padding(24.dp, 12.dp, 24.dp, 20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Txt(last.media.title.ifEmpty { "فيديو يوتيوب" }, T.subtitle, color = C0.white, lines = 1)
-                        Txt("مع ${last.with}، وقفتوا في ${timeText(last.media.start)}", T.caption, color = C0.pale, lines = 1)
-                    }
-                    Box(Modifier.size(48.dp).clip(CircleShape).background(C0.pink), contentAlignment = Alignment.Center) { Icon(Ic.play, C0.white, 20.dp) }
-                }
+        if (ui.lasts.isNotEmpty()) {
+            Txt(if (ui.lasts.size > 1) "آخر جلستين" else "آخر جلسة", T.subtitle)
+            ui.lasts.forEach { last -> key(last.key) { Past(last) } }
+        }
+    }
+}
+
+/** One of the last sessions. Tapping it opens a new session at the same minute; removing it asks once, in place. */
+@Composable
+private fun Past(last: Last) {
+    var sure by remember { mutableStateOf(false) }
+    val m = last.media
+    val title = when {
+        m == null -> "شات بس"
+        m.title.isNotEmpty() -> m.title
+        m.kind == "youtube" -> "فيديو يوتيوب"
+        else -> "فيديو"
+    }
+    val canGoOn = m != null && (m.live == null || (m.live?.mode == LiveRef.FILM && last.mine))
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 88.dp).clip(RoundedCornerShape(24.dp)).background(C0.soft)
+            .then(if (sure) Modifier else Modifier.clickable(role = Role.Button) { Core.resume(last) }).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (sure) {
+            Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                Txt("تمسح الجلسة دي؟", T.subtitle)
+                Txt("الشات بتاعها بيتمسح معاها", T.caption, color = C0.grey)
             }
+            SmallButton("لا", { sure = false }, bg = C0.white)
+            SmallButton("امسح", { Core.forget(last) }, bg = C0.pink, fg = C0.white)
+        } else {
+            Thumb(m, Modifier.size(96.dp, 64.dp).clip(RoundedCornerShape(16.dp)))
+            Column(Modifier.weight(1f)) {
+                Txt(title, T.label, lines = 1)
+                Txt("مع ${last.with}", T.caption, color = C0.grey, lines = 1)
+                if (canGoOn) Txt("كمّلوا من ${timeText(m!!.start)}", T.caption, color = C0.blue, lines = 1)
+            }
+            RoundButton(Ic.trash, "امسح جلسة ${last.with}", { sure = true }, fg = C0.grey, iconSize = 20.dp)
         }
     }
 }

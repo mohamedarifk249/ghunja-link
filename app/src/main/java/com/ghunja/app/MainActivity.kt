@@ -1,6 +1,7 @@
 package com.ghunja.app
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -57,6 +58,11 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onDestroy() {
+        Insta.close() // its page belongs to this window
+        super.onDestroy()
+    }
+
     /** An invite link, or something shared from YouTube, Instagram or a browser. */
     private fun take(i: Intent?) {
         when (i?.action) {
@@ -66,13 +72,15 @@ class MainActivity : ComponentActivity() {
                 else Core.ui.update { it.copy(invite = code) }
             }
             Intent.ACTION_SEND -> {
-                val m = Links.media(i.getStringExtra(Intent.EXTRA_TEXT).orEmpty())
+                @Suppress("DEPRECATION")
+                val file = i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.takeIf { packageName !in it.toString() } // never our own files
+                val m = if (file != null) Films.inspect(file)?.let { Films.live(it) } else Links.media(i.getStringExtra(Intent.EXTRA_TEXT).orEmpty())
                 when {
-                    m == null -> Core.toast("ما عرفنا الرابط دا. جرّب رابط يوتيوب أو ريل.")
+                    m == null -> Core.toast("ما عرفنا دا شنو. جرّب فيديو أو رابط يوتيوب أو ريل.")
                     Core.ui.value.sess != null -> Core.open(m)
                     else -> {
                         Core.ui.update { it.copy(shared = m) }
-                        Core.toast("الرابط جاهز. افتح جلسة وبيشتغل طوالي.")
+                        Core.toast("جاهز. افتح جلسة وبيشتغل طوالي.")
                     }
                 }
             }

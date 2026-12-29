@@ -1,5 +1,8 @@
 package com.ghunja.app
 
+import org.junit.Assert.assertFalse
+import java.nio.ByteOrder
+import java.nio.ByteBuffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -81,5 +84,85 @@ class LogicTest {
         assertThrows(Exception::class.java) { Parts.open(key, 257, sealed) }
         sealed[5] = (sealed[5] + 1).toByte()
         assertThrows(Exception::class.java) { Parts.open(key, 258, sealed) }
+    }
+
+    @Test fun aVideoPageIsRecognisedWhileBrowsing() {
+        assertEquals("jNQXAC9IVRw", Links.video("https://m.youtube.com/watch?v=jNQXAC9IVRw&pp=abc")?.ref)
+        assertEquals("jNQXAC9IVRw", Links.video("https://m.youtube.com/shorts/jNQXAC9IVRw")?.ref)
+        assertNull(Links.video("https://m.youtube.com/"))
+        assertNull(Links.video("https://m.youtube.com/results?search_query=film"))
+        assertNull(Links.video("https://m.youtube.com/@somebody/videos"))
+        assertNull(Links.video("https://www.instagram.com/reel/abc/"))
+    }
+
+    @Test fun stereoIsAskedForInTheAnswer() {
+        val sdp = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111 63\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\na=rtpmap:63 red/48000/2\r\n"
+        val out = askStereo(sdp)
+        assertTrue("a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=96000\r\n" in out)
+        assertTrue(out.endsWith("red/48000/2\r\n"))
+        assertTrue("a=fmtp:111 stereo=1" in askStereo(sdp.replace("a=fmtp:111 minptime=10;useinbandfec=1\r\n", "")))
+        assertEquals("v=0\r\n", askStereo("v=0\r\n"))
+    }
+
+    @Test fun onlyTheChosenBoxLeavesTheScreen() {
+        assertEquals(Cut(0, 0, 720, 1600), cut(0, 0, 1080, 2400, 1080, 2400, 720, 1600))
+        val c = cut(0, 301, 1080, 1999, 1080, 2400, 720, 1600)!!
+        assertEquals(0, c.y % 2); assertEquals(0, c.h % 2)
+        assertTrue(c.y >= 301 * 1600 / 2400) // never a line above the box
+        assertTrue(c.y + c.h <= 1999 * 1600 / 2400 + 1) // nor below it
+        assertNull(cut(0, 0, 10, 10, 1080, 2400, 720, 1600))
+        assertNull(cut(0, 0, 10, 10, 0, 0, 720, 1600))
+    }
+
+    /** A ramp makes every moment of the film recognisable by its loudness. */
+    private fun ramp(rate: Int, channels: Int, from: Int, frames: Int): ByteBuffer {
+        val b = ByteBuffer.allocate(frames * channels * 2).order(ByteOrder.nativeOrder())
+        for (i in 0 until frames) repeat(channels) { b.putShort(((from + i).toLong() * 30_000 / (rate * 2)).toShort()) }
+        b.flip()
+        return b
+    }
+
+    @Test fun soundLeavesWhenItIsHeardNotWhenItIsHandedOver() {
+        for (rate in listOf(48_000, 44_100, 32_000)) for (channels in listOf(1, 2)) {
+            val line = SoundLine()
+            line.format(rate, channels, false, true)
+            val start = 1_000_000_000_000L // players count film time from an arbitrary large number
+            // Two seconds handed over at once, far ahead of what is heard.
+            val piece = rate / 50
+            for (i in 0 until 100) line.put(ramp(rate, channels, i * piece, piece), start + i * 20_000L)
+            val out = ByteBuffer.allocateDirect(SoundLine.FRAMES * 4)
+            assertFalse("nothing before play", line.take(out, 0))
+            line.run(true)
+            assertFalse("nothing before the clock is known", line.take(out, 0))
+            for (step in 0 until 100) {
+                val nanos = step * 10_000_000L
+                if (step % 5 == 0) line.clock(start + 500_000 + step * 10_000L, nanos)
+                out.clear()
+                assertTrue(line.take(out, nanos))
+                out.order(ByteOrder.nativeOrder())
+                val got = out.getShort(0) * 2.0 / 30_000 // seconds into the film
+                assertEquals("rate $rate step $step", 0.5 + step * 0.01, got, 0.003)
+            }
+            line.run(false)
+            assertFalse("silent while paused", line.take(out, 0))
+            line.run(true); line.drop(); line.clock(start, 0)
+            assertFalse("silent after a jump", line.take(out, 0))
+        }
+    }
+
+    @Test fun surroundSoundKeepsTheSpeechAndStaysInRange() {
+        val line = SoundLine()
+        line.format(48_000, 6, true, true)
+        val b = ByteBuffer.allocate(4800 * 6 * 4).order(ByteOrder.nativeOrder())
+        repeat(4800) { b.putFloat(1f).putFloat(0f).putFloat(1f).putFloat(1f).putFloat(1f).putFloat(0f) }
+        b.flip()
+        line.put(b, 0)
+        assertEquals("the player's own buffer is untouched", 0, b.position())
+        line.clock(50_000, 0); line.run(true)
+        val out = ByteBuffer.allocateDirect(SoundLine.FRAMES * 4)
+        assertTrue(line.take(out, 0))
+        out.order(ByteOrder.nativeOrder())
+        assertEquals(32767, out.getShort(0).toInt())
+        assertEquals(0.6, out.getShort(2) / 32767.0, 0.01)
     }
 }

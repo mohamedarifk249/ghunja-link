@@ -6,6 +6,27 @@ import org.json.JSONObject
 /** What the two phones are watching. [ref] is a YouTube id, a page or file link, or a film id. */
 data class Src(val id: String, val kind: String, val ref: String, val title: String, val by: Int)
 
+/**
+ * What a "live" source is: a film, Instagram or the whole screen, played on one phone and sent as it plays to the other.
+ * [key] names the film on the phone that has it; [length] lets the other phone draw the time bar.
+ */
+data class LiveRef(val mode: String, val key: String = "", val length: Double = 0.0) {
+    fun text(): String = JSONObject().put("m", mode).put("k", key).put("d", length).toString()
+
+    companion object {
+        const val FILM = "film"
+        const val INSTA = "insta"
+        const val SCREEN = "screen"
+        fun of(kind: String, ref: String): LiveRef? = if (kind != "live") null else runCatching {
+            val j = JSONObject(ref)
+            LiveRef(j.getString("m"), j.optString("k"), j.optDouble("d", 0.0))
+        }.getOrNull()
+    }
+}
+
+val Src.live get() = LiveRef.of(kind, ref)
+val Media.live get() = LiveRef.of(kind, ref)
+
 data class Member(val slot: Int, val name: String, val wait: String?, val gone: Boolean)
 
 data class Film(

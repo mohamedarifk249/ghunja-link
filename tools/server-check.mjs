@@ -25,7 +25,8 @@ function listen(channel) {
     };
     ws.onerror = e => no(new Error('live channel error ' + (e.message || '')));
   });
-  return { got, ready, close: () => ws.close() };
+  const cast = (event, payload) => ws.send(JSON.stringify({ topic: 'realtime:' + channel, event: 'broadcast', ref: '2', join_ref: '1', payload: { type: 'broadcast', event, payload } }));
+  return { got, ready, cast, close: () => ws.close() };
 }
 
 const a = await rpc('create_session', { p_name: 'نور' });
@@ -54,6 +55,18 @@ await rpc('say', { p_token: b.token, p_cid: crypto.randomUUID(), p_body: 'هلا
 await sleep(1000);
 check(live.got.some(m => m.event === 'chat' && m.data.body === 'هلا'), 'chat arrives live');
 check((await rpc('beat', { p_token: a.token, p_since: 0 })).messages.length === 1, 'chat is also there after a reconnect');
+
+s = (await rpc('set_src', { p_token: a.token, p_src: { kind: 'live', ref: '{"m":"film","k":"x","d":60}', title: 'f' }, p_pos: 0 })).state;
+check(s.src.kind === 'live' && s.src.by === 0, 'a live film can be put on');
+check((await rpc('ice_servers', { p_token: b.token })).servers.length >= 2, 'phones are told how to find each other');
+check((await rpc('ice_servers', { p_token: crypto.randomUUID() })).servers.length === 0, 'strangers are told nothing');
+const second = listen(b.channel);
+await second.ready;
+live.got.length = 0;
+second.cast('rtc', { s: s.src.id, k: '1', t: 'want' });
+await sleep(1200);
+check(live.got.some(m => m.event === 'rtc' && m.data.t === 'want'), 'a note goes straight from phone to phone');
+second.close();
 
 const id = crypto.randomUUID(), bytes = crypto.getRandomValues(new Uint8Array(60000)), size = 100000;
 check((await rpc('film_new', { p_token: a.token, p_id: id, p_name: 'f', p_size: size, p_part_size: 65536, p_parts: 2, p_key: 'aa' })).state.film.key === 'aa', 'film is announced');

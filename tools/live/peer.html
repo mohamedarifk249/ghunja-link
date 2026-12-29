@@ -1,0 +1,118 @@
+<!doctype html><meta charset="utf-8"><title>peer</title>
+<body><video id="v" autoplay playsinline></video><script type="module">
+// A pretend second phone in a browser. It speaks the same notes as Stream.kt, so the app's live sharing is tested for real.
+const q = new URLSearchParams(location.search), role = q.get('role');
+const URL_ = q.get('api') || 'https://zvgkcmhxrrzxnoeuoyyp.supabase.co', KEY = 'sb_publishable_abfJc4m-2FVVp2c3Hg3uQg_9w1H7B5I';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const say = (what, data = {}) => fetch('/log', { method: 'POST', body: JSON.stringify({ what, ...data }) });
+const rpc = async (fn, args) => (await fetch(`${URL_}/rest/v1/rpc/${fn}`, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(args) })).json();
+addEventListener('error', e => say('page error', { text: e.message }));
+addEventListener('unhandledrejection', e => say('page error', { text: String(e.reason) }));
+
+const me = role === 'watch' ? await rpc('join_session', { p_code: q.get('code'), p_name: 'Chrome' }) : await rpc('create_session', { p_name: 'Chrome' });
+if (me.error) { await say('done', { error: me.error }); throw me.error; }
+let state = me.state;
+const topic = 'realtime:' + me.channel;
+const ws = new WebSocket(`${URL_.replace('http', 'ws')}/realtime/v1/websocket?vsn=1.0.0&apikey=${KEY}`);
+await new Promise(ok => {
+  ws.onopen = () => ws.send(JSON.stringify({ topic, event: 'phx_join', ref: '1', join_ref: '1', payload: { config: { broadcast: { ack: false, self: false }, presence: { enabled: false }, private: false } } }));
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.event === 'phx_reply' && m.topic === topic) ok();
+    if (m.event === 'broadcast') {
+      if (m.payload.event === 'state' && m.payload.payload.rev >= state.rev) state = m.payload.payload;
+      if (m.payload.event === 'rtc') onNote(m.payload.payload);
+    }
+  };
+});
+setInterval(() => ws.send(JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: '2' })), 20000);
+setInterval(async () => { const r = await rpc('beat', { p_token: me.token, p_since: 0 }); if (r.state) state = r.state; }, 3000);
+const note = (t, more = {}) => ws.send(JSON.stringify({ topic, event: 'broadcast', ref: '3', join_ref: '1', payload: { type: 'broadcast', event: 'rtc', payload: { ...more, s: src, k: key, t } } }));
+
+let src = '', key = '', pc = null, met = false, early = [], stream = null;
+function connect() {
+  pc?.close(); met = false; early = [];
+  pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  pc.onicecandidate = e => e.candidate && note('way', { m: e.candidate.sdpMid, n: e.candidate.sdpMLineIndex, c: e.candidate.candidate });
+  pc.onconnectionstatechange = () => say('connection', { state: pc.connectionState });
+  pc.ontrack = e => { if (e.track.kind === 'video') v.srcObject = e.streams[0]; };
+}
+const meet = async () => { met = true; for (const c of early) await pc.addIceCandidate(c); early = []; };
+async function onNote(n) {
+  if (n.s !== src) return;
+  if (n.t === 'want' && stream && n.k !== key) {
+    key = n.k; connect();
+    stream.getTracks().forEach(t => pc.addTrack(t, stream));
+    await pc.setLocalDescription(await pc.createOffer());
+    note('offer', { sdp: pc.localDescription.sdp });
+  } else if (n.k !== key) return;
+  else if (n.t === 'offer' && !pc) {
+    connect();
+    await pc.setRemoteDescription({ type: 'offer', sdp: n.sdp }); await meet();
+    const a = await pc.createAnswer();
+    a.sdp = a.sdp.replace(/(a=fmtp:111 [^\r]*)/, '$1;stereo=1');
+    await pc.setLocalDescription(a);
+    note('answer', { sdp: a.sdp });
+  } else if (n.t === 'answer' && !met) { await pc.setRemoteDescription({ type: 'answer', sdp: n.sdp }); await meet(); }
+  else if (n.t === 'way') { const c = { candidate: n.c, sdpMid: n.m, sdpMLineIndex: n.n }; met ? pc.addIceCandidate(c) : early.push(c); }
+}
+async function stats() {
+  const o = {}, all = [...(await pc.getStats()).values()];
+  for (const s of all) {
+    if (s.type === 'inbound-rtp' && s.kind === 'video') Object.assign(o, { frames: s.framesDecoded || 0, w: s.frameWidth, h: s.frameHeight, bytes: s.bytesReceived, codec: all.find(c => c.id === s.codecId)?.mimeType, freezes: s.freezeCount });
+    if (s.type === 'inbound-rtp' && s.kind === 'audio') Object.assign(o, { loud: s.totalAudioEnergy || 0, sound: s.totalSamplesDuration, soundCodec: all.find(c => c.id === s.codecId)?.sdpFmtpLine });
+    if (s.type === 'outbound-rtp' && s.kind === 'video') Object.assign(o, { sent: s.framesSent, w: s.frameWidth });
+    if (s.type === 'remote-inbound-rtp') o['lost_' + s.kind] = s.packetsLost;
+  }
+  return o;
+}
+async function over(seconds) { const a = await stats(); await sleep(seconds * 1000); const b = await stats(); return { ...b, fps: +(((b.frames || b.sent || 0) - (a.frames || a.sent || 0)) / seconds).toFixed(1), kbps: Math.round(((b.bytes || 0) - (a.bytes || 0)) * 8 / 1000 / seconds), loudness: +((b.loud || 0) - (a.loud || 0)).toFixed(5) }; }
+const until = async (what, seconds, test) => { for (let i = 0; i < seconds * 4; i++) { if (test()) return true; await sleep(250); } await say('waited too long for ' + what); return false; };
+const live = () => { try { return state.src?.kind === 'live' ? JSON.parse(state.src.ref) : null; } catch { return null; } };
+
+/** Asks for whatever the phone is sending, and reports what arrives. */
+async function watch(mode) {
+  if (!await until('the phone to share: ' + mode, 90, () => live()?.m === mode && state.src.id !== src)) return false;
+  src = state.src.id; key = crypto.randomUUID(); pc?.close(); pc = null;
+  for (let i = 0; i < 15 && !pc; i++) { note('want'); await sleep(2000); }
+  if (!await until('the connection', 25, () => pc?.connectionState === 'connected')) return false;
+  await until('the first picture', 20, () => v.videoWidth > 0);
+  await rpc('set_wait', { p_token: me.token, p_src: src, p_on: false });
+  await sleep(4000);
+  return true;
+}
+if (role === 'watch') {
+  if (await watch('film')) {
+    await say('film playing', { ...await over(8), running: state.running, pos: state.pos });
+    await rpc('act', { p_token: me.token, p_src: src, p_act: 'pause', p_pos: null }); await sleep(2500);
+    await say('film paused by the other side', { ...await over(4), running: state.running });
+    await rpc('act', { p_token: me.token, p_src: src, p_act: 'seek', p_pos: 40 });
+    await rpc('act', { p_token: me.token, p_src: src, p_act: 'play', p_pos: null }); await sleep(3000);
+    await say('film moved to 0:40 and playing', { ...await over(5), running: state.running, pos: state.pos });
+  }
+  await say('ready for the screen');
+  if (await watch('screen')) {
+    await say('screen shared', await over(6));
+    await say('ready for the background');
+    await sleep(6000);
+    await say('screen shared from behind another app', { ...await over(8), running: state.running, waits: state.members.map(m => m.wait) });
+  }
+} else {
+  const c = Object.assign(document.createElement('canvas'), { width: 640, height: 360 }), g = c.getContext('2d');
+  let t = 0; setInterval(() => { t++; g.fillStyle = '#1F5BFF'; g.fillRect(0, 0, 640, 360); g.fillStyle = '#fff'; g.font = '80px sans-serif'; g.fillText('LIVE ' + t, 120, 200); g.fillStyle = '#E11D56'; g.fillRect(t * 4 % 640, 260, 60, 60); }, 33);
+  const a = new AudioContext(), osc = a.createOscillator(), out = a.createMediaStreamDestination(); osc.connect(out); osc.start(); await a.resume();
+  stream = new MediaStream([...c.captureStream(30).getTracks(), ...out.stream.getTracks()]);
+  const s = await rpc('set_src', { p_token: me.token, p_src: { kind: 'live', ref: JSON.stringify({ m: 'film', k: 'x', d: 600 }), title: 'Live from Chrome' }, p_pos: 0 });
+  state = s.state; src = state.src.id;
+  await rpc('set_wait', { p_token: me.token, p_src: src, p_on: false });
+  await say('code', { code: state.code });
+  await until('the phone to join', 60, () => state.members.length === 2);
+  if (await until('the phone to connect', 60, () => pc?.connectionState === 'connected')) {
+    await sleep(6000);
+    await say('phone is watching', { ...await over(6), running: state.running, waits: state.members.map(m => m.wait) });
+  }
+  await say('take a picture');
+  await sleep(12000);
+}
+await say('done');
+</script></body>

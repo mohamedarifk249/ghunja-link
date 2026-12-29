@@ -116,6 +116,14 @@ object Films {
         if (size <= 0 || ms <= 0) null else Picked(uri, name, size, ms)
     }.getOrNull()
 
+    /** Describes a film for a live showing, and remembers where it lies on this phone. */
+    fun live(p: Picked): Media {
+        runCatching { Core.app.contentResolver.takePersistableUriPermission(p.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        val key = UUID.randomUUID().toString()
+        Core.prefs.edit().putString("film:$key", p.uri.toString()).apply()
+        return Media("live", LiveRef(LiveRef.FILM, key, p.durationMs / 1000.0).text(), p.name)
+    }
+
     fun send(p: Picked, q: Quality) {
         val token = Core.ui.value.sess?.token ?: return
         runCatching { Core.app.contentResolver.takePersistableUriPermission(p.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }

@@ -109,12 +109,44 @@ object Links {
         return (part(1) * 3600 + part(2) * 60 + part(3)).toDouble()
     }
 
+    private val watch = Regex("""/(?:watch|shorts/|live/)""")
+
+    /** A YouTube page that is one video, as opened inside Ghunja's own browsing screen. */
+    fun video(page: String): Media? = if (watch.containsMatchIn(page)) media(page)?.takeIf { it.kind == "youtube" } else null
+
     fun cleanCode(s: String) = s.uppercase(Locale.ROOT).filter { it.isLetterOrDigit() && it.code < 128 }.take(4)
     fun isCode(s: String) = code.matches(s)
 
     /** The code inside an invite link: ghunja://join/7K4M or https://…/?c=7K4M */
     fun inviteCode(link: String?): String? =
         link?.trimEnd('/')?.substringAfterLast('/')?.substringAfterLast('=')?.let(::cleanCode)?.takeIf(::isCode)
+}
+
+// ---- live sound -------------------------------------------------------------
+
+/** Asks the sender for stereo sound at a music bitrate; phone calls otherwise get mono. [sdp] is the answer we send back. */
+fun askStereo(sdp: String): String {
+    val type = Regex("""a=rtpmap:(\d+) opus/48000""", RegexOption.IGNORE_CASE).find(sdp)?.groupValues?.get(1) ?: return sdp
+    val want = "stereo=1;sprop-stereo=1;maxaveragebitrate=96000"
+    val lines = sdp.split("\r\n").toMutableList()
+    val at = lines.indexOfFirst { it.startsWith("a=fmtp:$type ") }
+    if (at >= 0) lines[at] = lines[at] + ";" + want
+    else lines.add(lines.indexOfFirst { it.startsWith("a=rtpmap:$type ") } + 1, "a=fmtp:$type $want")
+    return lines.joinToString("\r\n")
+}
+
+/** A part of the screen as even numbers inside a picture of [w] x [h], which is what video encoders need. */
+data class Cut(val x: Int, val y: Int, val w: Int, val h: Int)
+
+/** Where the box [l],[t],[r],[b] of a screen of [sw] x [sh] lies in a picture of it that is [w] x [h]. Null if nothing is left. */
+fun cut(l: Int, t: Int, r: Int, b: Int, sw: Int, sh: Int, w: Int, h: Int): Cut? {
+    if (sw <= 0 || sh <= 0) return null
+    fun part(v: Int, of: Int, to: Int) = (v.coerceIn(0, of).toLong() * to / of).toInt()
+    val x = (part(l, sw, w) + 1) / 2 * 2
+    val y = (part(t, sh, h) + 1) / 2 * 2
+    val cw = (part(r, sw, w) - x) / 2 * 2
+    val ch = (part(b, sh, h) - y) / 2 * 2
+    return if (cw < 32 || ch < 32) null else Cut(x, y, cw, ch)
 }
 
 // ---- film size -------------------------------------------------------------

@@ -28,8 +28,11 @@ class App : Application() {
     }
 }
 
-/** The last thing watched, kept on this phone so the next session can carry on from the same minute. */
-data class Last(val media: Media, val with: String)
+/**
+ * One past session on the home screen: who with, and what was on, so it can carry on from the same minute.
+ * [key] is the name of its chat file. [mine] = the film was on this phone.
+ */
+data class Last(val key: String, val media: Media?, val with: String, val at: Long, val mine: Boolean)
 
 data class Chat(val file: File, val with: String, val at: Long, val slot: Int, val msgs: List<Msg>)
 
@@ -43,7 +46,8 @@ data class Ui(
     val toast: String? = null,
     val shared: Media? = null,   // a link that arrived from another app before a session was open
     val invite: String? = null,  // a code that arrived from an invite link
-    val last: Last? = null,
+    val lasts: List<Last> = emptyList(),
+    val insta: String? = null,   // an Instagram page to open for sharing
 ) {
     val me get() = sess?.let { snap?.member(it.slot) }
     val other get() = sess?.let { snap?.member(1 - it.slot) }
@@ -61,7 +65,10 @@ object Core {
     private val gate = Mutex() // one command at a time, in the order they were tapped
     private var loops: Job? = null
     private var live: Live? = null
-    private var visible = false
+    /** Ghunja is what the person sees right now. */
+    var visible = false; private set
+    /** We keep talking to the server while on screen, and while our screen is being shared from behind another app. */
+    private val awake get() = visible || Screen.mode.value != null
     private var lastOk = 0L
     private var flushing = false
     private val chatDir get() = File(app.filesDir, "chats").apply { mkdirs() }
@@ -70,13 +77,7 @@ object Core {
     fun init(a: Application) {
         app = a
         prefs = a.getSharedPreferences("ghunja", Context.MODE_PRIVATE)
-        val last = prefs.getString("last", null)?.let {
-            runCatching {
-                val j = JSONObject(it)
-                Last(Media(j.getString("kind"), j.getString("ref"), j.getString("title"), j.getDouble("pos")), j.getString("with"))
-            }.getOrNull()
-        }
-        ui.value = Ui(name = prefs.getString("name", "").orEmpty(), last = last)
+        ui.value = Ui(name = prefs.getString("name", "").orEmpty(), lasts = readLasts())
         prefs.getString("sess", null)?.let { s ->
             runCatching { parseSess(JSONObject(s)) }.getOrNull()?.let { sess ->
                 chatFile = prefs.getString("chat", null)?.let { File(it) }
@@ -103,6 +104,12 @@ object Core {
     // ---- entering and leaving --------------------------------------------
 
     fun create(resume: Media? = null) = enter("create_session", JSONObject().put("p_name", ui.value.name), resume ?: ui.value.shared)
+
+    /** Opens a new session with the same thing at the same minute, when this phone still can. */
+    fun resume(l: Last) {
+        val live = l.media?.live
+        create(l.media?.takeIf { live == null || (live.mode == LiveRef.FILM && Films.playable(live.key) != null) })
+    }
 
     fun join(code: String) =
         enter("join_session", JSONObject().put("p_code", code).put("p_name", ui.value.name), ui.value.shared)
@@ -150,7 +157,9 @@ object Core {
         chatFile?.let { f -> if (ui.value.msgs.isEmpty()) f.delete() }
         chatFile = null
         prefs.edit().remove("sess").remove("chat").apply()
-        ui.update { it.copy(sess = null, snap = null, msgs = emptyList(), offline = false) }
+        ui.update { it.copy(sess = null, snap = null, msgs = emptyList(), offline = false, insta = null) }
+        Screen.end()
+        Insta.close()
     }
 
     // ---- staying in step -------------------------------------------------
@@ -164,15 +173,16 @@ object Core {
                 when (event) {
                     "state" -> runCatching { parseSnap(p) }.getOrNull()?.let { accept(it) }
                     "chat" -> runCatching { parseMsg(p) }.getOrNull()?.let { addMsgs(listOf(it)) }
+                    "rtc" -> Line.onNote(p)
                 }
             }
         }
         live = l
-        if (visible) l.start()
+        if (awake) l.start()
         loops = scope.launch {
             launch {
                 while (isActive) {
-                    if (visible) beat(s)
+                    if (awake) beat(s)
                     delay(if (l.up) 4000 else 2000)
                 }
             }
@@ -180,7 +190,7 @@ object Core {
                 var n = 0
                 while (isActive) {
                     delay(1000)
-                    val off = visible && SystemClock.elapsedRealtime() - lastOk > 9000
+                    val off = awake && SystemClock.elapsedRealtime() - lastOk > 9000
                     if (off != ui.value.offline) ui.update { it.copy(offline = off) }
                     if (++n % 10 == 0) keepLast()
                 }
@@ -195,10 +205,11 @@ object Core {
         if (on) {
             lastOk = SystemClock.elapsedRealtime()
             live?.start()
+            CastService.clearChat()
             scope.launch { beat(s) }
         } else {
             keepLast()
-            live?.stop()
+            if (!awake) live?.stop()
         }
     }
 
@@ -237,6 +248,7 @@ object Core {
             u.copy(snap = new.copy(film = film))
         }
         Films.onState(ui.value)
+        Screen.onState(ui.value)
     }
 
     /** Sends a command. [guess] shows its effect at once; the server's answer then replaces it. */
@@ -263,6 +275,8 @@ object Core {
     }
 
     fun open(m: Media) {
+        // A reel opens in Ghunja's Instagram page; the person shares it from there.
+        if (m.kind == "reel") { ui.update { it.copy(insta = m.ref) }; return }
         val src = JSONObject().put("kind", m.kind).put("ref", m.ref).put("title", m.title)
         command("set_src", JSONObject().put("p_src", src).put("p_pos", m.start))
     }
@@ -281,21 +295,49 @@ object Core {
     fun goAlone() = command("go_alone", JSONObject())
     fun clearSrc() { keepLast(); command("clear_src", JSONObject()) }
 
+    /** A short note straight to the other phone. It may get lost; the caller repeats what matters. */
+    fun note(j: JSONObject) { live?.cast("rtc", j) }
+
     /** Seconds into the video right now, for everyone. */
     fun position(s: Snap): Double = Sync.target(s.running, s.pos, s.posAt, clock.now())
 
     private fun keepLast() {
         val u = ui.value
         val s = u.snap ?: return
-        val src = s.src ?: return
-        if (src.kind == "reel") return
-        val last = Last(Media(src.kind, src.ref, src.title, position(s)), u.otherName)
-        prefs.edit().putString(
-            "last",
-            JSONObject().put("kind", src.kind).put("ref", src.ref).put("title", src.title).put("pos", last.media.start).put("with", last.with).toString()
-        ).apply()
-        ui.update { it.copy(last = last) }
+        val key = chatFile?.name ?: return
+        val before = u.lasts.firstOrNull { it.key == key }
+        val src = s.src
+        if (u.other == null && src == null && before == null) return // nobody came and nothing was on
+        val media = src?.let { Media(it.kind, it.ref, it.title, position(s)) } ?: before?.media
+        val mine = src?.let { it.by == u.sess?.slot } ?: before?.mine ?: false
+        val now = Last(key, media, u.otherName, key.substringBefore('-').toLongOrNull() ?: 0L, mine)
+        if (now != before) saveLasts((listOf(now) + u.lasts.filter { it.key != key }).take(2))
     }
+
+    /** Forgets a past session, its chat included. */
+    fun forget(l: Last) {
+        File(chatDir, l.key).delete()
+        saveLasts(ui.value.lasts - l)
+    }
+
+    private fun saveLasts(list: List<Last>) {
+        ui.update { it.copy(lasts = list) }
+        val a = JSONArray()
+        for (l in list) a.put(
+            JSONObject().put("key", l.key).put("with", l.with).put("at", l.at).put("mine", l.mine).apply {
+                l.media?.let { put("kind", it.kind).put("ref", it.ref).put("title", it.title).put("pos", it.start) }
+            }
+        )
+        prefs.edit().putString("lasts", a.toString()).apply()
+    }
+
+    private fun readLasts(): List<Last> = runCatching {
+        val a = JSONArray(prefs.getString("lasts", null) ?: return emptyList())
+        (0 until a.length()).map { a.getJSONObject(it) }.map { j ->
+            val media = if (j.has("kind")) Media(j.getString("kind"), j.getString("ref"), j.getString("title"), j.getDouble("pos")) else null
+            Last(j.getString("key"), media, j.getString("with"), j.getLong("at"), j.getBoolean("mine"))
+        }
+    }.getOrDefault(emptyList())
 
     /** The player knows the title before the server does (YouTube tells us once it loads). */
     fun titleSeen(srcId: String, title: String) = ui.update { u ->
@@ -335,6 +377,7 @@ object Core {
 
     private fun addMsgs(new: List<Msg>) {
         if (new.isEmpty()) return
+        val was = ui.value
         ui.update { u ->
             val by = LinkedHashMap<String, Msg>()
             u.msgs.forEach { by[it.cid] = it }
@@ -342,6 +385,8 @@ object Core {
             u.copy(msgs = by.values.sortedWith(compareBy({ if (it.id == 0L) Long.MAX_VALUE else it.id }, { it.at })))
         }
         writeChat()
+        if (!visible && awake) new.lastOrNull { m -> m.slot != was.sess?.slot && was.msgs.none { it.cid == m.cid } }
+            ?.let { CastService.chat(was.otherName, it.body) }
     }
 
     private fun writeChat() {

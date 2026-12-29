@@ -1,11 +1,15 @@
 package com.ghunja.app
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -66,6 +70,14 @@ object Net {
             it.body?.bytes() ?: throw IOException("empty")
         }
 
+    /** A small picture from the web, or null. It is decoration, so failing is fine. */
+    suspend fun picture(url: String): Bitmap? = try {
+        val bytes = getPart(url)
+        withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+    } catch (_: IOException) {
+        null
+    }
+
     private suspend fun Call.send(): Response = suspendCancellableCoroutine { c ->
         c.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
@@ -115,6 +127,11 @@ class Live(
         job?.cancel(); job = null
         up = false
         socket?.cancel(); socket = null
+    }
+
+    /** Says something to the other phone in this session. Silently lost while the connection is down. */
+    fun cast(event: String, payload: JSONObject) {
+        if (up) send("realtime:$channel", "broadcast", JSONObject().put("type", "broadcast").put("event", event).put("payload", payload))
     }
 
     private fun send(topic: String, event: String, payload: JSONObject) {

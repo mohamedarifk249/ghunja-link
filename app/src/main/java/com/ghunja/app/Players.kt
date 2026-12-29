@@ -33,8 +33,8 @@ interface Engine {
     val phase: Phase
     val canSpeed: Boolean
     val title: String get() = ""
-    /** True when the page gave us nothing to control and the person has to press play. */
-    val byHand: Boolean get() = false
+    /** Why it failed, in words the person can use. Empty = no special reason known. */
+    val trouble: String get() = ""
     /** Width / height, once known. */
     val shape: Float get() = 16f / 9f
 
@@ -74,12 +74,11 @@ suspend fun drive(e: Engine, srcId: String, onTick: (position: Double, countdown
             if (s == null || s.src?.id != srcId) return
             val t = SystemClock.elapsedRealtime()
             val now = Core.clock.now()
-            val running = s.running && !u.offline
+            val running = s.running && !u.offline && Core.visible // nobody watches a film with Ghunja in the background
             val count = Sync.countdown(running, s.posAt, now)
             val dur = e.duration()
             var target = Sync.target(s.running, s.pos, s.posAt, now)
-            if (s.src.kind == "reel" && dur > 1) target %= dur // reels loop
-            else if (dur > 1) target = target.coerceAtMost(dur)
+            if (dur > 1) target = target.coerceAtMost(dur)
             onTick(target, count)
             if (e.title.isNotEmpty()) Core.titleSeen(srcId, e.title)
 
@@ -110,7 +109,7 @@ suspend fun drive(e: Engine, srcId: String, onTick: (position: Double, countdown
                             jumpCost = (jumpCost + (t - jumpFrom) / 1000.0) / 2
                             jumpFrom = 0
                         }
-                        if (ready && !e.byHand) when (val f = Sync.fix(e.position(), target, e.canSpeed, t - jumpAt, jumpCost)) {
+                        if (ready) when (val f = Sync.fix(e.position(), target, e.canSpeed, t - jumpAt, jumpCost)) {
                             is Sync.Fix.Jump -> { e.seek(f.to); jumpAt = t; jumpFrom = t }
                             is Sync.Fix.Speed -> e.speed(f.rate)
                             Sync.Fix.None -> {}
@@ -121,7 +120,7 @@ suspend fun drive(e: Engine, srcId: String, onTick: (position: Double, countdown
                     e.pause()
                     e.speed(1f)
                     // Once per position: some players land a little off and would be moved forever.
-                    if (ready && !e.byHand && target != still && abs(e.position() - target) > 0.4) { e.seek(target); jumpAt = t; still = target }
+                    if (ready && target != still && abs(e.position() - target) > 0.4) { e.seek(target); jumpAt = t; still = target }
                 }
             }
             delay(if (count > 0) 60 else 250)
@@ -133,35 +132,45 @@ suspend fun drive(e: Engine, srcId: String, onTick: (position: Double, countdown
 
 fun engineFor(c: Context, src: Src, start: Double): Engine? = when (src.kind) {
     "youtube" -> YouTube(c, src.ref, start)
-    "reel" -> Reel(c, src.ref)
     "link" -> FilePlayer(c, Uri.parse(src.ref))
     "film" -> Films.playable(src.ref)?.let { FilePlayer(c, it) }
+    "live" -> src.live?.let { l ->
+        when {
+            src.by != Core.ui.value.sess?.slot -> LiveView(c, src)
+            l.mode == LiveRef.FILM -> Films.playable(l.key)?.let { FilePlayer(c, it, FilmOut(c, src.id)) }
+            l.mode == LiveRef.INSTA -> LiveWeb(c)
+            else -> Shown(c)
+        }
+    }
     else -> null
 }
 
 // ---- films and direct links -----------------------------------------------
 
-class FilePlayer(c: Context, uri: Uri) : Engine {
-    private val surface = SurfaceView(c)
+/** Plays a file. With [out], the picture and sound also go to the other phone as they play. */
+class FilePlayer(c: Context, uri: Uri, private val out: FilmOut? = null) : Engine {
+    private val surface = if (out == null) SurfaceView(c) else null
     private var ours = false // the last play/pause came from us
     private var failed = false
     private var gone = false
-    private val exo = ExoPlayer.Builder(c)
+    private val exo = (if (out == null) ExoPlayer.Builder(c) else ExoPlayer.Builder(c, out.renderers))
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
         .setHandleAudioBecomingNoisy(true)
         .build()
 
     override var shape = 16f / 9f; private set
     override var onOutside: ((Boolean) -> Unit)? = null
-    override val view: View get() = surface
-    override val canSpeed = true
+    override val view: View get() = out?.view ?: surface!!
+    override val canSpeed = out == null // the watching phone would hear the speed change
 
     init {
-        exo.setVideoSurfaceView(surface)
+        if (out == null) exo.setVideoSurfaceView(surface) else exo.setVideoSurface(out.surface)
         exo.addListener(object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (videoSize.width > 0 && videoSize.height > 0)
-                    shape = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                if (videoSize.width <= 0 || videoSize.height <= 0) return
+                val w = videoSize.width * videoSize.pixelWidthHeightRatio
+                shape = w / videoSize.height
+                out?.size(w.toInt(), videoSize.height)
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -194,13 +203,13 @@ class FilePlayer(c: Context, uri: Uri) : Engine {
     override fun pause() { if (exo.playWhenReady) { ours = false; exo.playWhenReady = false } }
     override fun seek(to: Double) = exo.seekTo((to * 1000).toLong())
     override fun speed(rate: Float) { if (exo.playbackParameters.speed != rate) exo.setPlaybackSpeed(rate) }
-    override fun release() { gone = true; exo.release() }
+    override fun release() { gone = true; exo.release(); out?.release() }
 }
 
 // ---- web players -----------------------------------------------------------
 
 @SuppressLint("SetJavaScriptEnabled")
-private fun webView(c: Context) = WebView(c).apply {
+fun webView(c: Context) = WebView(c).apply {
     layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     setBackgroundColor(Color.BLACK)
     settings.javaScriptEnabled = true
@@ -259,6 +268,13 @@ class YouTube(c: Context, id: String, start: Double) : Engine {
         if (settled && before == 2 && s == 1 && !wantPlay) { wantPlay = true; onOutside?.invoke(true) }
     }
 
+    override val trouble: String
+        get() = when (error) {
+            100 -> "الفيديو اتمسح أو خاص. جرّبوا غيره."
+            101, 150 -> "صاحبه مانع تشغيله برا يوتيوب. افتحه في يوتيوب وشاركه بـ\"شاشتي\"."
+            else -> "يوتيوب رفض يشغّله هنا (كود $error). لو شغّال VPN اقفله وجرّب."
+        }
+
     override val phase: Phase
         get() = when {
             error != 0 -> Phase.Failed
@@ -314,76 +330,5 @@ function onYouTubeIframeAPIReady(){
 }
 function tick(){try{var d=p.getVideoData();Ghunja.tick(p.getCurrentTime()||0,p.getDuration()||0,p.getPlayerState(),d?d.title:'')}catch(e){}}
 </script><script src="https://www.youtube.com/iframe_api"></script></body></html>"""
-    }
-}
-
-/** An Instagram reel, on Instagram's own page. We steer the page's video if we can find it. */
-class Reel(c: Context, url: String) : Engine {
-    private val main = Handler(Looper.getMainLooper())
-    private val web = webView(c)
-    private var pos = 0.0
-    private var posAt = 0L
-    private var dur = 0.0
-    private var playing = false
-    private var found = false
-    private var loaded = false
-    private var gone = false
-    private val openedAt = SystemClock.elapsedRealtime()
-
-    override var onOutside: ((Boolean) -> Unit)? = null
-    override val view: View get() = web
-    override val canSpeed = false
-    override val shape = 9f / 16f
-
-    // The page may ask for a login first, so give the person time before falling back to the countdown alone.
-    override val byHand get() = !found && SystemClock.elapsedRealtime() - openedAt > 15_000
-
-    override val phase: Phase
-        get() = when {
-            found && loaded -> Phase.Ready
-            byHand -> Phase.Ready
-            else -> Phase.Loading
-        }
-
-    private val poll = object : Runnable {
-        override fun run() {
-            if (gone) return
-            web.evaluateJavascript(LOOK) { r ->
-                val v = r?.trim('"')?.split('|')
-                if (v != null && v.size == 4) {
-                    found = true
-                    pos = v[0].toDoubleOrNull() ?: 0.0
-                    dur = v[1].toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
-                    playing = v[2] == "1"
-                    loaded = (v[3].toIntOrNull() ?: 0) >= 3
-                    posAt = SystemClock.elapsedRealtime()
-                } else found = false
-            }
-            main.postDelayed(this, 250)
-        }
-    }
-
-    init {
-        web.webViewClient = object : WebViewClient() {
-            // Stay on web pages: Instagram's page tries to jump to its app.
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = request.url.scheme != "https"
-        }
-        web.loadUrl(url)
-        main.postDelayed(poll, 800)
-    }
-
-    override fun position() = if (playing) pos + (SystemClock.elapsedRealtime() - posAt) / 1000.0 else pos
-    override fun duration() = dur
-    override fun play() { if (found && !playing) web.evaluateJavascript("window.__g&&(__g.muted=false,__g.play())", null) }
-    override fun pause() { if (found && playing) web.evaluateJavascript("window.__g&&__g.pause()", null) }
-    override fun seek(to: Double) { pos = to; web.evaluateJavascript("window.__g&&(__g.currentTime=$to)", null) }
-    override fun release() { gone = true; web.loadUrl("about:blank"); (web.parent as? ViewGroup)?.removeView(web); web.destroy() }
-
-    private companion object {
-        /** Finds the page's video, fits it to the frame once, and reports time|length|playing|loaded. */
-        const val LOOK = """(function(){var v=document.querySelector('video');if(!v)return '';
-if(window.__g!==v){window.__g=v;v.loop=true;v.pause();v.preload='auto';
-v.style.cssText+=';position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;object-fit:contain!important;background:#000!important;z-index:2147483647!important'}
-return [v.currentTime,v.duration,v.paused?0:1,v.readyState].join('|')})()"""
     }
 }
