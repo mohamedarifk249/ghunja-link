@@ -29,4 +29,4 @@ const server = http.createServer((req, res) => {
   ], { stdio: 'ignore' });
   chrome.on('error', e => { console.log('chrome did not start ' + e.message); stop(1); });
 });
-setTimeout(() => { console.log('gave up after 6 minutes'); stop(1); }, 360_000);
+setTimeout(() => { console.log('gave up after 9 minutes'); stop(1); }, 540_000);

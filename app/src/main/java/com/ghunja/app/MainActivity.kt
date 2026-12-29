@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.update
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -73,7 +74,8 @@ class MainActivity : ComponentActivity() {
             }
             Intent.ACTION_SEND -> {
                 @Suppress("DEPRECATION")
-                val file = i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.takeIf { packageName !in it.toString() } // never our own files
+                val file = i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                    ?.takeIf { it.scheme == "content" || !File(it.path.orEmpty()).canonicalPath.startsWith("/data/") } // never our own files
                 val m = if (file != null) Films.inspect(file)?.let { Films.live(it) } else Links.media(i.getStringExtra(Intent.EXTRA_TEXT).orEmpty())
                 when {
                     m == null -> Core.toast("ما عرفنا دا شنو. جرّب فيديو أو رابط يوتيوب أو ريل.")

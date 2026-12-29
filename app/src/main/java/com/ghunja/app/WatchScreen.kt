@@ -121,7 +121,7 @@ class Doors(
  * Whatever is being watched changes the screen; the two people and their talk stay where they are.
  */
 @Composable
-fun Room(ui: Ui, doors: Doors) {
+fun Room(ui: Ui, doors: Doors, covered: Boolean) {
     val c = LocalContext.current
     val act = remember(c) { c.activity() }
     val src = ui.snap?.src
@@ -157,8 +157,8 @@ fun Room(ui: Ui, doors: Doors) {
         act?.awake(src != null)
         onDispose { act?.awake(false); act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
-    DisposableEffect(wide) {
-        act?.bars(hidden = wide, darkTop = true, darkBottom = wide)
+    DisposableEffect(wide, covered) { // a white page may be open on top of the room
+        act?.bars(hidden = wide && !covered, darkTop = !covered, darkBottom = wide && !covered)
         onDispose { act?.bars(hidden = false, darkTop = false, darkBottom = false) }
     }
     if (wide) BackHandler { turn(false) }

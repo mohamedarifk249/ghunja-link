@@ -181,7 +181,10 @@ object Line {
         }
     }
 
-    fun close() {
+    /** Ends the line for [id]. Ignored when another source has already taken the line over. */
+    fun close(id: String) { if (id == srcId) close() }
+
+    private fun close() {
         loop?.cancel(); loop = null
         hang()
         show = null
@@ -381,7 +384,7 @@ private class Repeat(private val helper: SurfaceTextureHelper) : Runnable {
 // ---- a film, on the phone that has it ---------------------------------------------
 
 /** Takes the film's picture and sound out of the player, shows them here, and sends the same to the other phone. */
-class FilmOut(c: Context, srcId: String) {
+class FilmOut(c: Context, private val srcId: String) {
     private val sound = SoundLine()
     private val screen = liveScreen(c) {}
     private val helper = SurfaceTextureHelper.create("film", Rtc.egl.eglBaseContext)
@@ -423,7 +426,7 @@ class FilmOut(c: Context, srcId: String) {
         repeat.stop()
         if (Rtc.feed === feed) Rtc.feed = null
         helper.stopListening()
-        Line.close()
+        Line.close(srcId)
         picture.dispose()
         surface.release()
         helper.dispose()
@@ -464,7 +467,7 @@ class FilmOut(c: Context, srcId: String) {
 // ---- the watching phone -------------------------------------------------------------
 
 /** What the other phone is sending. The real player is over there: this side shows it, and steers it through the session. */
-class LiveView(c: Context, src: Src) : Engine {
+class LiveView(c: Context, private val src: Src) : Engine {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var last = 0L
     private var track: VideoTrack? = null
@@ -498,7 +501,7 @@ class LiveView(c: Context, src: Src) : Engine {
     override fun play() {}
     override fun pause() {}
     override fun seek(to: Double) {}
-    override fun release() { Line.close(); screen.release() }
+    override fun release() { Line.close(src.id); track?.removeSink(sink); track = null; screen.release() }
 }
 
 // ---- this phone's screen ---------------------------------------------------------------

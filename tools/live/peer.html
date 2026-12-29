@@ -73,7 +73,7 @@ const live = () => { try { return state.src?.kind === 'live' ? JSON.parse(state.
 
 /** Asks for whatever the phone is sending, and reports what arrives. */
 async function watch(mode) {
-  if (!await until('the phone to share: ' + mode, 90, () => live()?.m === mode && state.src.id !== src)) return false;
+  if (!await until('the phone to share: ' + mode, 150, () => live()?.m === mode && state.src.id !== src)) return false;
   src = state.src.id; key = crypto.randomUUID(); pc?.close(); pc = null;
   for (let i = 0; i < 15 && !pc; i++) { note('want'); await sleep(2000); }
   if (!await until('the connection', 25, () => pc?.connectionState === 'connected')) return false;

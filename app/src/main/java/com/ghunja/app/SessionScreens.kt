@@ -93,7 +93,7 @@ fun SessionScreen(ui: Ui) {
             film = { pickFilm.launch(arrayOf("video/*")) },
             wholeFilm = { over = Over.WholeFilm },
             share = share,
-        )
+        ), covered = over != Over.Nothing,
     )
     if (over != Over.Nothing) {
         val close: () -> Unit = { over = Over.Nothing }

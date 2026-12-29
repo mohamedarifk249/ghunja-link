@@ -113,7 +113,7 @@ object Screen {
         box = null
         if (Rtc.feed === sound) Rtc.feed = null
         sound?.release(); sound = null
-        if (served.isNotEmpty()) Line.close()
+        if (served.isNotEmpty()) Line.close(served)
         runCatching { s?.stopCapture() }
         s?.dispose()
         p?.dispose()
