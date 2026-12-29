@@ -27,8 +27,13 @@ git add -A
 rem Windows does not keep the "may run" mark that GitHub needs on these two files.
 git update-index --chmod=+x tools/publish-log.sh tools/phone-check.sh
 git commit -m "Update Ghunja"
-git fetch origin main >nul 2>nul
+git rev-parse --verify origin/main >nul 2>nul
+if not errorlevel 1 goto up
+echo Looking at GitHub...
+git -c http.lowSpeedLimit=100 -c http.lowSpeedTime=30 fetch origin main
 if not errorlevel 1 git merge origin/main --allow-unrelated-histories -X ours -m "Join with GitHub"
-git push -u origin main
+:up
+echo Sending to GitHub. If nothing happens for a minute, close this window and run it again.
+git -c http.lowSpeedLimit=100 -c http.lowSpeedTime=30 push --progress -u origin main
 if errorlevel 1 (echo. & echo Sending FAILED. Copy the text above and send it to Claude.) else (echo. & echo Done. GitHub is building the app now.)
 pause
