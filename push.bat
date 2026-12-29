@@ -33,7 +33,23 @@ echo Looking at GitHub...
 git -c http.lowSpeedLimit=100 -c http.lowSpeedTime=30 fetch origin main
 if not errorlevel 1 git merge origin/main --allow-unrelated-histories -X ours -m "Join with GitHub"
 :up
-echo Sending to GitHub. If nothing happens for a minute, close this window and run it again.
+set N=0
+:try
+set /a N+=1
+echo.
+echo Sending to GitHub, try %N% of 20. Leave this window open: it keeps trying by itself.
 git -c http.lowSpeedLimit=100 -c http.lowSpeedTime=30 push --progress -u origin main
-if errorlevel 1 (echo. & echo Sending FAILED. Copy the text above and send it to Claude.) else (echo. & echo Done. GitHub is building the app now.)
+if not errorlevel 1 goto done
+if %N% geq 20 goto failed
+echo GitHub did not answer. Trying again in 5 seconds...
+timeout /t 5 /nobreak >nul
+goto try
+:failed
+echo.
+echo Sending FAILED 20 times. Try another network or a VPN, then run this again.
+pause
+exit /b 1
+:done
+echo.
+echo Done. GitHub is building the app now.
 pause
