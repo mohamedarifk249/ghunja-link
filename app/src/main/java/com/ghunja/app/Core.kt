@@ -1,0 +1,364 @@
+package com.ghunja.app
+
+import android.app.Application
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.SystemClock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+
+class App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Core.init(this)
+    }
+}
+
+/** The last thing watched, kept on this phone so the next session can carry on from the same minute. */
+data class Last(val media: Media, val with: String)
+
+data class Chat(val file: File, val with: String, val at: Long, val slot: Int, val msgs: List<Msg>)
+
+data class Ui(
+    val name: String = "",
+    val sess: Sess? = null,
+    val snap: Snap? = null,
+    val msgs: List<Msg> = emptyList(), // id 0 = still waiting to be sent
+    val offline: Boolean = false,
+    val busy: Boolean = false,
+    val toast: String? = null,
+    val shared: Media? = null,   // a link that arrived from another app before a session was open
+    val invite: String? = null,  // a code that arrived from an invite link
+    val last: Last? = null,
+) {
+    val me get() = sess?.let { snap?.member(it.slot) }
+    val other get() = sess?.let { snap?.member(1 - it.slot) }
+    val otherName get() = other?.name ?: "الزول المعاك"
+}
+
+/** Everything about the current session. Lives as long as the app process; all calls are on the main thread. */
+object Core {
+    val ui = MutableStateFlow(Ui())
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val clock = ServerClock { SystemClock.elapsedRealtime() }
+    lateinit var app: Application private set
+    lateinit var prefs: SharedPreferences private set
+
+    private val gate = Mutex() // one command at a time, in the order they were tapped
+    private var loops: Job? = null
+    private var live: Live? = null
+    private var visible = false
+    private var lastOk = 0L
+    private var flushing = false
+    private val chatDir get() = File(app.filesDir, "chats").apply { mkdirs() }
+    private var chatFile: File? = null
+
+    fun init(a: Application) {
+        app = a
+        prefs = a.getSharedPreferences("ghunja", Context.MODE_PRIVATE)
+        val last = prefs.getString("last", null)?.let {
+            runCatching {
+                val j = JSONObject(it)
+                Last(Media(j.getString("kind"), j.getString("ref"), j.getString("title"), j.getDouble("pos")), j.getString("with"))
+            }.getOrNull()
+        }
+        ui.value = Ui(name = prefs.getString("name", "").orEmpty(), last = last)
+        prefs.getString("sess", null)?.let { s ->
+            runCatching { parseSess(JSONObject(s)) }.getOrNull()?.let { sess ->
+                chatFile = prefs.getString("chat", null)?.let { File(it) }
+                ui.update { it.copy(sess = sess, msgs = chatFile?.let { f -> readChat(f) }?.msgs.orEmpty()) }
+                begin(sess)
+            }
+        }
+    }
+
+    fun toast(text: String) {
+        ui.update { it.copy(toast = text) }
+        scope.launch {
+            delay(3500)
+            ui.update { if (it.toast == text) it.copy(toast = null) else it }
+        }
+    }
+
+    fun setName(name: String) {
+        val clean = name.trim().take(16)
+        prefs.edit().putString("name", clean).apply()
+        ui.update { it.copy(name = clean) }
+    }
+
+    // ---- entering and leaving --------------------------------------------
+
+    fun create(resume: Media? = null) = enter("create_session", JSONObject().put("p_name", ui.value.name), resume ?: ui.value.shared)
+
+    fun join(code: String) =
+        enter("join_session", JSONObject().put("p_code", code).put("p_name", ui.value.name), ui.value.shared)
+
+    private fun enter(call: String, args: JSONObject, open: Media?) {
+        if (ui.value.busy) return
+        ui.update { it.copy(busy = true) }
+        scope.launch {
+            try {
+                val r = Net.rpc(call, args)
+                val snap = parseSnap(r.getJSONObject("state"))
+                val sess = Sess(r.getString("token"), r.getInt("slot"), r.getString("channel"), snap.code)
+                val file = File(chatDir, "${System.currentTimeMillis()}-${snap.code}.json")
+                chatFile = file
+                prefs.edit().putString("sess", sess.toJson().toString()).putString("chat", file.path).apply()
+                ui.update { it.copy(sess = sess, snap = snap, msgs = emptyList(), offline = false, shared = null, invite = null) }
+                begin(sess)
+                if (open != null) open(open)
+            } catch (e: Refused) {
+                toast(
+                    when (e.code) {
+                        "no_session" -> "ما في جلسة بالكود دا. اتأكد منه."
+                        "full" -> "الجلسة دي فيها اتنين خلاص."
+                        else -> "السيرفر مشغول. جرّب بعد دقيقة."
+                    }
+                )
+            } catch (e: IOException) {
+                toast("ما قدرنا نتصل. شوف النت وجرّب تاني.")
+            } finally {
+                ui.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    fun leave() {
+        val s = ui.value.sess ?: return
+        keepLast()
+        end()
+        scope.launch { runCatching { Net.rpc("leave_session", JSONObject().put("p_token", s.token)) } }
+    }
+
+    private fun end() {
+        loops?.cancel(); loops = null
+        live?.stop(); live = null
+        chatFile?.let { f -> if (ui.value.msgs.isEmpty()) f.delete() }
+        chatFile = null
+        prefs.edit().remove("sess").remove("chat").apply()
+        ui.update { it.copy(sess = null, snap = null, msgs = emptyList(), offline = false) }
+    }
+
+    // ---- staying in step -------------------------------------------------
+
+    private fun begin(s: Sess) {
+        loops?.cancel(); live?.stop()
+        lastOk = SystemClock.elapsedRealtime()
+        val l = Live(scope, s.channel, onUp = { scope.launch { beat(s) } }) { event, p ->
+            scope.launch {
+                if (ui.value.sess != s) return@launch
+                when (event) {
+                    "state" -> runCatching { parseSnap(p) }.getOrNull()?.let { accept(it) }
+                    "chat" -> runCatching { parseMsg(p) }.getOrNull()?.let { addMsgs(listOf(it)) }
+                }
+            }
+        }
+        live = l
+        if (visible) l.start()
+        loops = scope.launch {
+            launch {
+                while (isActive) {
+                    if (visible) beat(s)
+                    delay(if (l.up) 4000 else 2000)
+                }
+            }
+            launch {
+                var n = 0
+                while (isActive) {
+                    delay(1000)
+                    val off = visible && SystemClock.elapsedRealtime() - lastOk > 9000
+                    if (off != ui.value.offline) ui.update { it.copy(offline = off) }
+                    if (++n % 10 == 0) keepLast()
+                }
+            }
+        }
+    }
+
+    /** The screen is on Ghunja, or not. Away from the screen we go quiet, and the other phone holds. */
+    fun setVisible(on: Boolean) {
+        visible = on
+        val s = ui.value.sess ?: return
+        if (on) {
+            lastOk = SystemClock.elapsedRealtime()
+            live?.start()
+            scope.launch { beat(s) }
+        } else {
+            keepLast()
+            live?.stop()
+        }
+    }
+
+    private suspend fun beat(s: Sess) {
+        val since = ui.value.msgs.maxOfOrNull { it.id } ?: 0
+        try {
+            val r = timed("beat", JSONObject().put("p_token", s.token).put("p_since", since))
+            if (ui.value.sess != s) return
+            addMsgs(parseMsgs(r.optJSONArray("messages")))
+            flush()
+        } catch (e: Refused) {
+            if (e.code == "no_session" && ui.value.sess == s) { end(); toast("الجلسة دي انتهت.") }
+        } catch (_: IOException) {
+        }
+    }
+
+    private suspend fun timed(call: String, args: JSONObject): JSONObject {
+        val t0 = SystemClock.elapsedRealtime()
+        val r = Net.rpc(call, args)
+        val t1 = SystemClock.elapsedRealtime()
+        lastOk = t1
+        r.optJSONObject("state")?.let {
+            val snap = parseSnap(it)
+            clock.sample(t0, t1, snap.now)
+            accept(snap)
+        }
+        return r
+    }
+
+    private fun accept(new: Snap) {
+        ui.update { u ->
+            val old = u.snap
+            if (u.sess == null || u.sess.code != new.code || (old != null && old.code == new.code && new.rev < old.rev)) return@update u
+            // Broadcasts leave the film key out; keep the one we have.
+            val film = new.film?.let { f -> if (f.key == null && old?.film?.id == f.id) f.copy(key = old.film.key) else f }
+            u.copy(snap = new.copy(film = film))
+        }
+        Films.onState(ui.value)
+    }
+
+    /** Sends a command. [guess] shows its effect at once; the server's answer then replaces it. */
+    private fun command(call: String, args: JSONObject, guess: ((Snap) -> Snap)? = null) {
+        val s = ui.value.sess ?: return
+        if (guess != null) ui.update { u -> u.copy(snap = u.snap?.let(guess)) }
+        scope.launch {
+            gate.withLock {
+                if (ui.value.sess != s) return@launch
+                args.put("p_token", s.token)
+                repeat(3) { attempt ->
+                    try {
+                        timed(call, args)
+                        return@launch
+                    } catch (_: Refused) {
+                        return@launch
+                    } catch (_: IOException) {
+                        if (attempt < 2) delay(700)
+                    }
+                }
+                beat(s) // could not send: show what is really going on
+            }
+        }
+    }
+
+    fun open(m: Media) {
+        val src = JSONObject().put("kind", m.kind).put("ref", m.ref).put("title", m.title)
+        command("set_src", JSONObject().put("p_src", src).put("p_pos", m.start))
+    }
+
+    fun act(what: String, pos: Double? = null) {
+        val src = ui.value.snap?.src ?: return
+        command("act", JSONObject().put("p_src", src.id).put("p_act", what).put("p_pos", pos ?: JSONObject.NULL)) { s ->
+            val now = clock.now()
+            val playing = when (what) { "play" -> true; "pause" -> false; else -> s.playing }
+            val held = s.members.any { !it.gone && it.wait != null }
+            s.copy(playing = playing, running = playing && !held, pos = pos ?: Sync.target(s.running, s.pos, s.posAt, now), posAt = now)
+        }
+    }
+
+    fun setWait(src: String, on: Boolean) = command("set_wait", JSONObject().put("p_src", src).put("p_on", on))
+    fun goAlone() = command("go_alone", JSONObject())
+    fun clearSrc() { keepLast(); command("clear_src", JSONObject()) }
+
+    /** Seconds into the video right now, for everyone. */
+    fun position(s: Snap): Double = Sync.target(s.running, s.pos, s.posAt, clock.now())
+
+    private fun keepLast() {
+        val u = ui.value
+        val s = u.snap ?: return
+        val src = s.src ?: return
+        if (src.kind == "reel") return
+        val last = Last(Media(src.kind, src.ref, src.title, position(s)), u.otherName)
+        prefs.edit().putString(
+            "last",
+            JSONObject().put("kind", src.kind).put("ref", src.ref).put("title", src.title).put("pos", last.media.start).put("with", last.with).toString()
+        ).apply()
+        ui.update { it.copy(last = last) }
+    }
+
+    /** The player knows the title before the server does (YouTube tells us once it loads). */
+    fun titleSeen(srcId: String, title: String) = ui.update { u ->
+        val src = u.snap?.src
+        if (src == null || src.id != srcId || src.title.isNotEmpty() || title.isEmpty()) u
+        else u.copy(snap = u.snap.copy(src = src.copy(title = title)))
+    }
+
+    // ---- chat ------------------------------------------------------------
+
+    fun say(text: String) {
+        val u = ui.value
+        val s = u.sess ?: return
+        val body = text.trim().take(1000)
+        if (body.isEmpty()) return
+        ui.update { it.copy(msgs = it.msgs + Msg(0, s.slot, UUID.randomUUID().toString(), body, System.currentTimeMillis())) }
+        writeChat()
+        scope.launch { flush() }
+    }
+
+    private suspend fun flush() {
+        if (flushing) return
+        flushing = true
+        try {
+            while (true) {
+                val s = ui.value.sess ?: return
+                val m = ui.value.msgs.firstOrNull { it.id == 0L } ?: return
+                val r = Net.rpc("say", JSONObject().put("p_token", s.token).put("p_cid", m.cid).put("p_body", m.body))
+                addMsgs(listOf(m.copy(id = r.getLong("id"))))
+            }
+        } catch (_: IOException) { // stays queued; the next beat tries again
+        } catch (_: Refused) {
+        } finally {
+            flushing = false
+        }
+    }
+
+    private fun addMsgs(new: List<Msg>) {
+        if (new.isEmpty()) return
+        ui.update { u ->
+            val by = LinkedHashMap<String, Msg>()
+            u.msgs.forEach { by[it.cid] = it }
+            new.forEach { by[it.cid] = it }
+            u.copy(msgs = by.values.sortedWith(compareBy({ if (it.id == 0L) Long.MAX_VALUE else it.id }, { it.at })))
+        }
+        writeChat()
+    }
+
+    private fun writeChat() {
+        val f = chatFile ?: return
+        val u = ui.value
+        val s = u.sess ?: return
+        val j = JSONObject().put("with", u.otherName).put("slot", s.slot)
+            .put("msgs", JSONArray().apply { u.msgs.forEach { put(it.toJson()) } })
+        val text = j.toString()
+        runCatching { f.writeText(text) }
+    }
+
+    private fun readChat(f: File): Chat? = runCatching {
+        val j = JSONObject(f.readText())
+        Chat(f, j.getString("with"), f.name.substringBefore('-').toLong(), j.getInt("slot"), parseMsgs(j.getJSONArray("msgs")))
+    }.getOrNull()
+
+    fun chats(): List<Chat> =
+        chatDir.listFiles().orEmpty().filter { it != chatFile }.mapNotNull { readChat(it) }.filter { it.msgs.isNotEmpty() }.sortedByDescending { it.at }
+}

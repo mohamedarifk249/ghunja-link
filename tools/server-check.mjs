@@ -1,0 +1,81 @@
+// Two pretend phones against the real server: session, live messages, sync, chat, and one film part.
+const URL_ = 'https://zvgkcmhxrrzxnoeuoyyp.supabase.co', KEY = 'sb_publishable_abfJc4m-2FVVp2c3Hg3uQg_9w1H7B5I';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const check = (ok, what) => { if (!ok) throw new Error('FAILED: ' + what); console.log('ok   ' + what); };
+async function post(path, body) {
+  const r = await fetch(URL_ + path, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const t = await r.text();
+  if (r.status >= 500 || !t) throw new Error(`${path} ${r.status} ${t}`);
+  return JSON.parse(t);
+}
+const rpc = (fn, args) => post('/rest/v1/rpc/' + fn, args);
+const film = args => post('/functions/v1/film', args);
+
+function listen(channel) {
+  const got = [];
+  const ws = new WebSocket(`${URL_.replace('https', 'wss')}/realtime/v1/websocket?vsn=1.0.0&apikey=${KEY}`);
+  const ready = new Promise((ok, no) => {
+    const t = setTimeout(() => no(new Error('live channel did not open')), 15000);
+    ws.onopen = () => ws.send(JSON.stringify({ topic: 'realtime:' + channel, event: 'phx_join', ref: '1', join_ref: '1',
+      payload: { config: { broadcast: { ack: false, self: false }, presence: { enabled: false }, private: false } } }));
+    ws.onmessage = e => {
+      const m = JSON.parse(e.data);
+      if (m.event === 'phx_reply' && m.topic === 'realtime:' + channel) { clearTimeout(t); m.payload.status === 'ok' ? ok() : no(new Error(e.data)); }
+      if (m.event === 'broadcast') got.push({ at: Date.now(), event: m.payload.event, data: m.payload.payload });
+    };
+    ws.onerror = e => no(new Error('live channel error ' + (e.message || '')));
+  });
+  return { got, ready, close: () => ws.close() };
+}
+
+const a = await rpc('create_session', { p_name: 'نور' });
+check(/^[2-9A-Z]{4}$/.test(a.state.code), 'session opens with a code');
+const live = listen(a.channel);
+await live.ready;
+check(true, 'live channel opens');
+const b = await rpc('join_session', { p_code: a.state.code, p_name: 'جود' });
+check(b.state.members.length === 2, 'second phone joins');
+check((await rpc('join_session', { p_code: a.state.code, p_name: 'x' })).error === 'full', 'third phone is refused');
+await sleep(1500);
+check(live.got.some(m => m.event === 'state' && m.data.members.length === 2), 'first phone hears about it live');
+
+let s = (await rpc('set_src', { p_token: a.token, p_src: { kind: 'youtube', ref: 'dQw4w9WgXcQ', title: 't' }, p_pos: 0 })).state;
+await rpc('set_wait', { p_token: a.token, p_src: s.src.id, p_on: false });
+s = (await rpc('set_wait', { p_token: b.token, p_src: s.src.id, p_on: false })).state;
+check(s.running, 'plays once both are ready');
+live.got.length = 0;
+const sent = Date.now();
+await rpc('act', { p_token: b.token, p_src: s.src.id, p_act: 'pause', p_pos: 42 });
+await sleep(1500);
+const heard = live.got.find(m => m.event === 'state' && !m.data.playing);
+check(heard && heard.data.pos === 42, 'a pause reaches the other phone');
+console.log(`     in ${heard.at - sent} ms from this machine`);
+await rpc('say', { p_token: b.token, p_cid: crypto.randomUUID(), p_body: 'هلا' });
+await sleep(1000);
+check(live.got.some(m => m.event === 'chat' && m.data.body === 'هلا'), 'chat arrives live');
+check((await rpc('beat', { p_token: a.token, p_since: 0 })).messages.length === 1, 'chat is also there after a reconnect');
+
+const id = crypto.randomUUID(), bytes = crypto.getRandomValues(new Uint8Array(60000)), size = 100000;
+check((await rpc('film_new', { p_token: a.token, p_id: id, p_name: 'f', p_size: size, p_part_size: 65536, p_parts: 2, p_key: 'aa' })).state.film.key === 'aa', 'film is announced');
+check((await film({ op: 'put', token: b.token, film: id, done: 0 })).error === 'side', 'only the owner may upload');
+let r = await film({ op: 'put', token: a.token, film: id, done: 0 });
+check(r.urls.length === 2, 'upload links');
+for (const u of r.urls) {
+  const p = await fetch(u.url, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'x-upsert': 'true' }, body: bytes });
+  check(p.ok, 'part ' + u.part + ' uploads ' + p.status);
+}
+await film({ op: 'put', token: a.token, film: id, done: 2 });
+r = await film({ op: 'get', token: b.token, film: id, done: 0 });
+check(r.sent === 2 && r.urls.length === 2, 'download links');
+const back = new Uint8Array(await (await fetch(r.urls[1].url)).arrayBuffer());
+check(back.length === bytes.length && back.every((v, i) => v === bytes[i]), 'the part comes back unchanged');
+r = await film({ op: 'get', token: b.token, film: id, done: 2 });
+check(r.got === 2 && r.urls.length === 0, 'film is complete');
+await sleep(500);
+check((await film({ op: 'drop', token: b.token, film: id })).error === undefined, 'film is removed');
+
+await rpc('leave_session', { p_token: b.token });
+await rpc('leave_session', { p_token: a.token });
+live.close();
+console.log('ALL SERVER CHECKS PASSED');
+process.exit(0);

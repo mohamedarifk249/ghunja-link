@@ -1,0 +1,22 @@
+# Supabase pauses a free project after a week without use, so this visits it every two days.
+# The same visit removes film parts nobody collected.
+name: Keep the server awake
+on:
+  schedule:
+    - cron: '23 4 */2 * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  visit:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -fsS --retry 3 -X POST https://zvgkcmhxrrzxnoeuoyyp.supabase.co/functions/v1/film \
+            -H 'apikey: sb_publishable_abfJc4m-2FVVp2c3Hg3uQg_9w1H7B5I' -H 'Content-Type: application/json' -d '{"op":"sweep"}'
+      # GitHub switches schedules off after 60 quiet days; switching it on again restarts that count.
+      - run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/awake.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}

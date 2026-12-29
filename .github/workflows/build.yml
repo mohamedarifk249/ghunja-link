@@ -1,0 +1,99 @@
+name: Build Ghunja
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: true
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 8.11.1 }
+
+      # SIGNING is "password:base64 of the key file". Without it the app is signed with a throwaway key:
+      # it installs, but the next version cannot be installed over it.
+      - name: Signing key
+        env:
+          SIGNING: ${{ secrets.SIGNING }}
+        run: |
+          if [ -n "$SIGNING" ]; then
+            echo "${SIGNING#*:}" | base64 -d > release.jks
+            echo "::add-mask::${SIGNING%%:*}"
+            echo "KEY_PASSWORD=${SIGNING%%:*}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Test and build
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -o pipefail
+          gradle testReleaseUnitTest assembleRelease --console=plain --stacktrace 2>&1 | tee build.log
+          cp app/build/outputs/apk/release/app-release.apk ghunja.apk
+          ls -l ghunja.apk | tee -a build.log
+
+      - name: Publish the app
+        run: |
+          gh release create "v1.0.${{ github.run_number }}" ghunja.apk --latest --title "غنجة 1.0.${{ github.run_number }}" --notes "نزّل ghunja.apk وثبته على الموبايل."
+
+      - uses: actions/upload-artifact@v4
+        with: { name: apk, path: ghunja.apk, retention-days: 5 }
+
+      - name: Save the log
+        if: always()
+        run: |
+          grep -nE "^e: |error:|FAILED|What went wrong|Caused by|AssertionError|BUILD" -A3 build.log | head -300 > errors.txt || true
+          tail -400 build.log > tail.txt || true
+          tools/publish-log.sh build-log errors.txt tail.txt
+
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: |
+          set -o pipefail
+          node tools/server-check.mjs 2>&1 | tee server.txt
+      - if: always()
+        run: tools/publish-log.sh server-log server.txt
+
+  # Opens the finished app on a virtual phone and takes pictures of it.
+  phone:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: apk }
+      - name: Allow the virtual phone to run fast
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          script: bash tools/phone-check.sh
+      - if: always()
+        run: tools/publish-log.sh phone-log shots/*
