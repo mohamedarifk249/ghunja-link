@@ -1,7 +1,7 @@
 // node run.mjs watch CODE | node run.mjs host     Runs peer.html in Chrome and prints what it reports.
-// Lines "ready for the screen", "ready for the background", "code" and "take a picture" are what phone-check.sh waits for.
+// Lines that start with "ready for", and "code" and "take a picture" are what phone-check.sh waits for.
 import http from 'node:http';
-import { readFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -17,6 +17,7 @@ const server = http.createServer((req, res) => {
   req.on('data', d => body += d).on('end', () => {
     res.end();
     const { what, ...data } = JSON.parse(body);
+    if (what === 'picture') { writeFileSync(`shots/${process.env.PREFIX || ''}${data.name}.jpg`, Buffer.from(data.data.split(',')[1], 'base64')); return; }
     console.log(`${what} ${JSON.stringify(data)}`);
     if (what === 'done') stop(0);
   });
@@ -28,4 +29,4 @@ const server = http.createServer((req, res) => {
   ], { stdio: 'ignore' });
   chrome.on('error', e => { console.log('chrome did not start ' + e.message); stop(1); });
 });
-setTimeout(() => { console.log('gave up after 5 minutes'); stop(1); }, 300_000);
+setTimeout(() => { console.log('gave up after 6 minutes'); stop(1); }, 360_000);

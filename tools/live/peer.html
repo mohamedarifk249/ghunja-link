@@ -68,6 +68,7 @@ async function stats() {
 }
 async function over(seconds) { const a = await stats(); await sleep(seconds * 1000); const b = await stats(); return { ...b, fps: +(((b.frames || b.sent || 0) - (a.frames || a.sent || 0)) / seconds).toFixed(1), kbps: Math.round(((b.bytes || 0) - (a.bytes || 0)) * 8 / 1000 / seconds), loudness: +((b.loud || 0) - (a.loud || 0)).toFixed(5) }; }
 const until = async (what, seconds, test) => { for (let i = 0; i < seconds * 4; i++) { if (test()) return true; await sleep(250); } await say('waited too long for ' + what); return false; };
+const picture = async name => { const k = Object.assign(document.createElement('canvas'), { width: v.videoWidth, height: v.videoHeight }); k.getContext('2d').drawImage(v, 0, 0); await say('picture', { name, data: k.toDataURL('image/jpeg', .7) }); };
 const live = () => { try { return state.src?.kind === 'live' ? JSON.parse(state.src.ref) : null; } catch { return null; } };
 
 /** Asks for whatever the phone is sending, and reports what arrives. */
@@ -83,6 +84,7 @@ async function watch(mode) {
 }
 if (role === 'watch') {
   if (await watch('film')) {
+    await picture('got-film');
     await say('film playing', { ...await over(8), running: state.running, pos: state.pos });
     await rpc('act', { p_token: me.token, p_src: src, p_act: 'pause', p_pos: null }); await sleep(2500);
     await say('film paused by the other side', { ...await over(4), running: state.running });
@@ -93,10 +95,14 @@ if (role === 'watch') {
   await say('ready for the screen');
   if (await watch('screen')) {
     await say('screen shared', await over(6));
+    await picture('got-screen');
     await say('ready for the background');
     await sleep(6000);
     await say('screen shared from behind another app', { ...await over(8), running: state.running, waits: state.members.map(m => m.wait) });
+    await picture('got-background');
   }
+  await say('ready for instagram');
+  if (await watch('insta')) { await say('instagram shared', await over(6)); await picture('got-insta'); }
 } else {
   const c = Object.assign(document.createElement('canvas'), { width: 640, height: 360 }), g = c.getContext('2d');
   let t = 0; setInterval(() => { t++; g.fillStyle = '#1F5BFF'; g.fillRect(0, 0, 640, 360); g.fillStyle = '#fff'; g.font = '80px sans-serif'; g.fillText('LIVE ' + t, 120, 200); g.fillStyle = '#E11D56'; g.fillRect(t * 4 % 640, 260, 60, 60); }, 33);

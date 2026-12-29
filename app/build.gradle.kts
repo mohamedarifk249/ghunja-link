@@ -41,8 +41,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // GHUNJA_PLAIN is for the test phone: when something breaks, it tells whether shrinking the app did it.
+            isMinifyEnabled = System.getenv("GHUNJA_PLAIN") == null
+            isShrinkResources = isMinifyEnabled
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
