@@ -24,6 +24,8 @@ if errorlevel 1 (
 git remote add origin "%REPO%"
 :send
 git add -A
+rem Windows does not keep the "may run" mark that GitHub needs on these two files.
+git update-index --chmod=+x tools/publish-log.sh tools/phone-check.sh
 git commit -m "Update Ghunja"
 git fetch origin main >nul 2>nul
 if not errorlevel 1 git merge origin/main --allow-unrelated-histories -X ours -m "Join with GitHub"
