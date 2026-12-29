@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,6 +50,10 @@ data class Ui(
     val invite: String? = null,  // a code that arrived from an invite link
     val lasts: List<Last> = emptyList(),
     val insta: String? = null,   // an Instagram page to open for sharing
+    val search: String? = null,  // something from the list without a link: look it up on YouTube
+    val typing: Boolean = false, // the other one is writing
+    val pulses: Int = 0,         // how many heartbeats arrived in this session
+    val loved: Int = 0,          // how many hearts landed on my messages while I was looking
 ) {
     val me get() = sess?.let { snap?.member(it.slot) }
     val other get() = sess?.let { snap?.member(1 - it.slot) }
@@ -78,6 +84,7 @@ object Core {
         app = a
         prefs = a.getSharedPreferences("ghunja", Context.MODE_PRIVATE)
         ui.value = Ui(name = prefs.getString("name", "").orEmpty(), lasts = readLasts())
+        Wishes.init()
         prefs.getString("sess", null)?.let { s ->
             runCatching { parseSess(JSONObject(s)) }.getOrNull()?.let { sess ->
                 chatFile = prefs.getString("chat", null)?.let { File(it) }
@@ -103,6 +110,16 @@ object Core {
 
     // ---- entering and leaving --------------------------------------------
 
+    /** Something from the list: in this session, or in a new one. Without a link it is looked up on YouTube. */
+    fun watch(w: Wish) {
+        val m = w.media
+        if (m == null) ui.update { it.copy(search = w.title) }
+        when {
+            ui.value.sess == null -> create(m)
+            m != null -> open(m)
+        }
+    }
+
     fun create(resume: Media? = null) = enter("create_session", JSONObject().put("p_name", ui.value.name), resume ?: ui.value.shared)
 
     /** Opens a new session with the same thing at the same minute, when this phone still can. */
@@ -125,21 +142,22 @@ object Core {
                 val file = File(chatDir, "${System.currentTimeMillis()}-${snap.code}.json")
                 chatFile = file
                 prefs.edit().putString("sess", sess.toJson().toString()).putString("chat", file.path).apply()
-                ui.update { it.copy(sess = sess, snap = snap, msgs = emptyList(), offline = false, shared = null, invite = null) }
+                ui.update { it.copy(sess = sess, snap = snap, msgs = emptyList(), offline = false, shared = null, invite = null, pulses = 0, typing = false) }
                 begin(sess)
+                Wishes.share(sess)
                 if (open != null) open(open)
             } catch (e: Refused) {
                 toast(
                     when (e.code) {
-                        "no_session" -> "ما في جلسة بالكود دا. اتأكد منه."
+                        "no_session" -> me("ما في جلسة بالكود دا. اتأكد منه.", "ما في جلسة بالكود دا. اتأكدي منه.")
                         "full" -> "الجلسة دي فيها اتنين خلاص."
-                        else -> "السيرفر مشغول. جرّب بعد دقيقة."
+                        else -> me("السيرفر مشغول. جرّب بعد دقيقة.", "السيرفر مشغول. جرّبي بعد دقيقة.")
                     }
                 )
             } catch (e: IOException) {
-                toast("ما قدرنا نتصل. شوف النت وجرّب تاني.")
+                toast(me("ما قدرنا نتصل. شوف النت وجرّب تاني.", "ما قدرنا نتصل. شوفي النت وجرّبي تاني."))
             } finally {
-                ui.update { it.copy(busy = false) }
+                ui.update { it.copy(busy = false, search = it.search.takeIf { _ -> it.sess != null }) }
             }
         }
     }
@@ -157,7 +175,7 @@ object Core {
         chatFile?.let { f -> if (ui.value.msgs.isEmpty()) f.delete() }
         chatFile = null
         prefs.edit().remove("sess").remove("chat").apply()
-        ui.update { it.copy(sess = null, snap = null, msgs = emptyList(), offline = false, insta = null) }
+        ui.update { it.copy(sess = null, snap = null, msgs = emptyList(), offline = false, insta = null, search = null, typing = false) }
         Screen.end()
         Insta.close()
     }
@@ -174,6 +192,7 @@ object Core {
                     "state" -> runCatching { parseSnap(p) }.getOrNull()?.let { accept(it) }
                     "chat" -> runCatching { parseMsg(p) }.getOrNull()?.let { addMsgs(listOf(it)) }
                     "rtc" -> Line.onNote(p)
+                    "hey" -> hey(p.optString("t"))
                 }
             }
         }
@@ -211,6 +230,48 @@ object Core {
             keepLast()
             if (!awake) live?.stop()
         }
+    }
+
+    // ---- little things between the two phones ---------------------------------
+
+    private var typedAt = 0L
+    private var typingEnds: Job? = null
+
+    private fun hey(what: String) {
+        when (what) {
+            "typing" -> {
+                ui.update { it.copy(typing = true) }
+                typingEnds?.cancel()
+                typingEnds = scope.launch { delay(4500); ui.update { it.copy(typing = false) } }
+            }
+            "pulse" -> {
+                ui.update { it.copy(pulses = it.pulses + 1) }
+                if (visible) buzz()
+            }
+            "list" -> Wishes.refresh()
+        }
+    }
+
+    fun hint(what: String) { live?.cast("hey", JSONObject().put("t", what)) }
+
+    fun typing() {
+        val t = SystemClock.elapsedRealtime()
+        if (t - typedAt > 2500) { typedAt = t; hint("typing") }
+    }
+
+    /** Sends a heartbeat. False when the other phone is not here to feel it. */
+    fun pulse(): Boolean {
+        val o = ui.value.other
+        if (o == null || o.gone || o.wait == "offline" || ui.value.offline) return false
+        hint("pulse")
+        if (!prefs.getBoolean("pulsed", false)) prefs.edit().putBoolean("pulsed", true).apply()
+        return true
+    }
+
+    /** Lub-dub, twice. */
+    private fun buzz() {
+        val v = app.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+        runCatching { v.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 45, 90, 70, 420, 45, 90, 70), intArrayOf(0, 160, 0, 255, 0, 160, 0, 255), -1)) }
     }
 
     private suspend fun beat(s: Sess) {
@@ -348,12 +409,15 @@ object Core {
 
     // ---- chat ------------------------------------------------------------
 
-    fun say(text: String) {
+    /** Puts a heart on a message, or takes it back. */
+    fun heart(m: Msg) = say(HEART, m.cid)
+
+    fun say(text: String, re: String? = null) {
         val u = ui.value
         val s = u.sess ?: return
         val body = text.trim().take(1000)
         if (body.isEmpty()) return
-        ui.update { it.copy(msgs = it.msgs + Msg(0, s.slot, UUID.randomUUID().toString(), body, System.currentTimeMillis())) }
+        ui.update { it.copy(msgs = it.msgs + Msg(0, s.slot, UUID.randomUUID().toString(), body, System.currentTimeMillis(), re)) }
         writeChat()
         scope.launch { flush() }
     }
@@ -365,7 +429,7 @@ object Core {
             while (true) {
                 val s = ui.value.sess ?: return
                 val m = ui.value.msgs.firstOrNull { it.id == 0L } ?: return
-                val r = Net.rpc("say", JSONObject().put("p_token", s.token).put("p_cid", m.cid).put("p_body", m.body))
+                val r = Net.rpc("tell", JSONObject().put("p_token", s.token).put("p_cid", m.cid).put("p_body", m.body).put("p_re", m.re ?: JSONObject.NULL))
                 addMsgs(listOf(m.copy(id = r.getLong("id"))))
             }
         } catch (_: IOException) { // stays queued; the next beat tries again
@@ -385,8 +449,11 @@ object Core {
             u.copy(msgs = by.values.sortedWith(compareBy({ if (it.id == 0L) Long.MAX_VALUE else it.id }, { it.at })))
         }
         writeChat()
-        if (!visible && awake) new.lastOrNull { m -> m.slot != was.sess?.slot && was.msgs.none { it.cid == m.cid } }
-            ?.let { CastService.chat(was.otherName, it.body) }
+        val news = new.filter { m -> m.slot != was.sess?.slot && was.msgs.none { it.cid == m.cid } }
+        if (news.isEmpty()) return
+        val mine = was.msgs.filter { it.slot == was.sess?.slot }.map { it.cid }.toSet()
+        ui.update { u -> u.copy(typing = false, loved = u.loved + news.count { it.isHeart && it.re in mine }) }
+        if (!visible && awake) talk(news).lastOrNull()?.let { CastService.chat(was.otherName, it.body) }
     }
 
     private fun writeChat() {
@@ -405,5 +472,5 @@ object Core {
     }.getOrNull()
 
     fun chats(): List<Chat> =
-        chatDir.listFiles().orEmpty().filter { it != chatFile }.mapNotNull { readChat(it) }.filter { it.msgs.isNotEmpty() }.sortedByDescending { it.at }
+        chatDir.listFiles().orEmpty().filter { it != chatFile }.mapNotNull { readChat(it) }.filter { talk(it.msgs).isNotEmpty() }.sortedByDescending { it.at }
 }

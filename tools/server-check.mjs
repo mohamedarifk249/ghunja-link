@@ -51,10 +51,25 @@ await sleep(1500);
 const heard = live.got.find(m => m.event === 'state' && !m.data.playing);
 check(heard && heard.data.pos === 42, 'a pause reaches the other phone');
 console.log(`     in ${heard.at - sent} ms from this machine`);
-await rpc('say', { p_token: b.token, p_cid: crypto.randomUUID(), p_body: 'هلا' });
+const cid = crypto.randomUUID();
+await rpc('tell', { p_token: b.token, p_cid: cid, p_body: 'هلا' });
 await sleep(1000);
 check(live.got.some(m => m.event === 'chat' && m.data.body === 'هلا'), 'chat arrives live');
 check((await rpc('beat', { p_token: a.token, p_since: 0 })).messages.length === 1, 'chat is also there after a reconnect');
+await rpc('tell', { p_token: a.token, p_cid: crypto.randomUUID(), p_body: 'أهلين', p_re: cid });
+await sleep(1000);
+check(live.got.some(m => m.event === 'chat' && m.data.re === cid), 'a reply says what it answers');
+
+const la = crypto.randomUUID(), lb = crypto.randomUUID(), wa = crypto.randomUUID(), wb = crypto.randomUUID();
+await rpc('wish_add', { p_list: la, p_id: wa, p_who: 'نور', p_title: 'فلم' });
+await rpc('wish_add', { p_list: lb, p_id: wb, p_who: 'جود', p_title: 'مسلسل' });
+await rpc('wish_share', { p_token: a.token, p_list: la });
+let l = await rpc('wish_share', { p_token: b.token, p_list: lb });
+check(l.list === la && l.items.length === 2, 'two lists become one');
+l = await rpc('wish_done', { p_list: la, p_id: wb, p_on: true });
+check(l.items.find(i => i.id === wb).done, 'a watched one is ticked');
+await rpc('wish_drop', { p_list: la, p_id: wa });
+check((await rpc('wish_drop', { p_list: la, p_id: wb })).items.length === 0, 'and the list empties again');
 
 s = (await rpc('set_src', { p_token: a.token, p_src: { kind: 'live', ref: '{"m":"film","k":"x","d":60}', title: 'f' }, p_pos: 0 })).state;
 check(s.src.kind === 'live' && s.src.by === 0, 'a live film can be put on');

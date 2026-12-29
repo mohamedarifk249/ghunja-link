@@ -165,4 +165,22 @@ class LogicTest {
         assertEquals(32767, out.getShort(0).toInt())
         assertEquals(0.6, out.getShort(2) / 32767.0, 0.01)
     }
+
+    private fun msg(slot: Int, cid: String, body: String, re: String? = null) = Msg(1, slot, cid, body, 0, re)
+
+    @Test fun heartsSitOnMessages() {
+        val all = listOf(msg(0, "a", "هلا"), msg(1, "b", HEART, "a"), msg(1, "c", HEART), msg(1, "d", "أهلين", "a"))
+        assertEquals(listOf("a", "c", "d"), talk(all).map { it.cid }) // a heart on nothing is a message
+        assertEquals(mapOf("a" to setOf(1)), hearts(all))
+        assertEquals(emptyMap<String, Set<Int>>(), hearts(all + msg(1, "e", HEART, "a"))) // a second one takes it back
+        assertEquals(mapOf("a" to setOf(0, 1)), hearts(all + msg(0, "f", HEART, "a")))
+    }
+
+    @Test fun bigEmoji() {
+        assertTrue(onlyEmoji(HEART))
+        assertTrue(onlyEmoji("\uD83D\uDE02\uD83D\uDE02"))
+        assertFalse(onlyEmoji("هلا \uD83D\uDE02"))
+        assertFalse(onlyEmoji("123"))
+        assertFalse(onlyEmoji(""))
+    }
 }

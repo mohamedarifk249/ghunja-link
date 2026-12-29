@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="white">#FFFFFF</color>
+    <color name="night">#0B1650</color>
     <style name="Theme.Ghunja" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/white</item>
-        <item name="android:colorAccent">#1F5BFF</item>
+        <item name="android:colorAccent">#2A62FF</item>
     </style>
 </resources>

@@ -1,10 +1,21 @@
 package com.ghunja.app
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +24,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -27,9 +39,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,14 +46,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -63,20 +75,24 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/** Night, her blue, the heart, and two small guests: noodles and coffee. */
 object C0 {
-    val ink = Color(0xFF0E1116)
-    val grey = Color(0xFF5A6372)
-    val pale = Color(0xFFC9D1DF)
-    val line = Color(0xFFC5CCD8)
-    val hair = Color(0xFFE3E7EE)
-    val soft = Color(0xFFF1F3F7)
-    val dim = Color(0xFF262C38)
-    val blue = Color(0xFF1F5BFF)
-    val blueTint = Color(0xFFEEF3FF)
-    val pink = Color(0xFFE11D56)
-    val pinkTint = Color(0xFFFFF0F4)
-    val blueOnDark = Color(0xFF5B87FF)
-    val pinkOnDark = Color(0xFFFF4F7E)
+    val ink = Color(0xFF0B1650)
+    val dim = Color(0xFF1C2A75)
+    val grey = Color(0xFF55608C)
+    val pale = Color(0xFFBBC8F5)
+    val line = Color(0xFFC2CDF0)
+    val hair = Color(0xFFE1E8FB)
+    val soft = Color(0xFFF1F5FF)
+    val blue = Color(0xFF2A62FF)
+    val blueTint = Color(0xFFDCE7FF)
+    val pink = Color(0xFFE02E5C)     // the heart, deep enough to carry white words
+    val heart = Color(0xFFFF5478)
+    val pinkTint = Color(0xFFFFE6EC)
+    val blueOnDark = Color(0xFF6E97FF)
+    val pinkOnDark = Color(0xFFFF6F8E)
+    val noodle = Color(0xFFFFC94D)
+    val coffee = Color(0xFF6A4431)
     val white = Color.White
 }
 
@@ -94,6 +110,7 @@ private fun type(size: Int, line: Int, weight: Int) = TextStyle(
 
 /** The type system from the design board: one style per role, used everywhere. */
 object T {
+    val huge = type(44, 60, 700)
     val headline = type(32, 48, 700)
     val title = type(20, 32, 700)
     val subtitle = type(16, 24, 600)
@@ -101,6 +118,7 @@ object T {
     val label = type(14, 24, 500)
     val large = type(16, 24, 400)
     val body = type(14, 24, 400)
+    val chat = type(15, 24, 400)
     val caption = type(12, 20, 400)
     val number = type(56, 72, 300)
     val count = type(160, 192, 300)
@@ -148,6 +166,14 @@ object Ic {
     val shrink = stroke("M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5")
     val screen = stroke("M8 2h8a3 3 0 0 1 3 3v14a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3z", "M9.500 13.500l2.500-2.500 2.500 2.500M12 11v6")
     val trash = stroke("M4 7h16M10 11v6M14 11v6M6 7l1 11a3 3 0 0 0 3 3h4a3 3 0 0 0 3-3l1-11M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2")
+    val replay = stroke("M4.500 12a7.500 7.500 0 1 0 2.400 -5.500L4 9M4 4v5h5")
+    val forward = stroke("M19.500 12a7.500 7.500 0 1 1 -2.400 -5.500L20 9M20 4v5h-5")
+    val reply = stroke("M20 8l-5-5M20 8l-5 5M20 8H10a6 6 0 0 0-6 6v5")
+    val copy = stroke("M9 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z", "M4 16V5a2 2 0 0 1 2-2h10")
+    val close = stroke("M6 6l12 12M18 6L6 18")
+    val down = stroke("M12 5v14M6 13l6 6 6-6")
+    val list = stroke("M9 6h11M9 12h11M9 18h7M4.500 6h0.100M4.500 12h0.100M4.500 18h0.100")
+    val heart = solid("M12 20.500C5.500 16 3 12.600 3 9.200C3 6.300 5.200 4.200 7.800 4.200C9.500 4.200 11.100 5.100 12 6.600C12.900 5.100 14.500 4.200 16.200 4.200C18.800 4.200 21 6.300 21 9.200C21 12.600 18.500 16 12 20.500z")
     val tick = stroke("M5 12.5l4.500 4.500L19 7.500")
     val play = solid("M7 4l13 8-13 8z")
     val pause = solid("M7 4h2a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z", "M15 4h2a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z")
@@ -159,27 +185,41 @@ fun Icon(v: ImageVector, color: Color, across: Dp = 24.dp, modifier: Modifier = 
 
 // ---- controls ---------------------------------------------------------------
 
+/** Every button gives a little under the finger, so a tap is felt before anything happens. */
+@Composable
+fun Modifier.tap(says: String? = null, enabled: Boolean = true, role: Role = Role.Button, onClick: () -> Unit): Modifier {
+    val touch = remember { MutableInteractionSource() }
+    val down by touch.collectIsPressedAsState()
+    val k by animateFloatAsState(if (down) .93f else 1f, spring(dampingRatio = .6f, stiffness = 900f), label = "tap")
+    return this.graphicsLayer { scaleX = k; scaleY = k }
+        .then(if (says != null) Modifier.semantics { contentDescription = says } else Modifier)
+        .clickable(interactionSource = touch, indication = null, enabled = enabled, role = role, onClick = onClick)
+}
+
+/** Appears and leaves with a small pop. A plain function, so it can be used inside any layout. */
+@Composable
+fun Show(visible: Boolean, modifier: Modifier = Modifier, enter: EnterTransition = fadeIn() + scaleIn(initialScale = .8f), exit: ExitTransition = fadeOut() + scaleOut(targetScale = .8f), content: @Composable () -> Unit) =
+    AnimatedVisibility(visible, modifier, enter, exit) { content() }
+
 @Composable
 fun BigButton(
     text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
-    main: Boolean = true, enabled: Boolean = true, icon: ImageVector? = null,
+    main: Boolean = true, enabled: Boolean = true, icon: ImageVector? = null, bg: Color? = null, fg: Color? = null,
 ) {
-    val bg = if (!enabled) C0.hair else if (main) C0.blue else C0.soft
-    val fg = if (!enabled) C0.grey else if (main) C0.white else C0.ink
+    val back = bg ?: if (!enabled) C0.hair else if (main) C0.blue else C0.soft
+    val front = fg ?: if (!enabled) C0.grey else if (main) C0.white else C0.ink
     Row(
-        modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(28.dp)).background(bg)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 24.dp),
+        modifier.fillMaxWidth().tap(enabled = enabled, onClick = onClick).heightIn(min = 56.dp).clip(RoundedCornerShape(28.dp)).background(back).padding(24.dp, 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) Icon(icon, fg, 20.dp)
-        Txt(text, T.button, color = fg, lines = 1)
+        if (icon != null) Icon(icon, front, 20.dp)
+        Txt(text, T.button, color = front, lines = 1)
     }
 }
 
 @Composable
 fun SmallButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, bg: Color = C0.soft, fg: Color = C0.ink) = Box(
-    modifier.height(48.dp).clip(RoundedCornerShape(24.dp)).background(bg)
-        .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 20.dp),
+    modifier.tap(onClick = onClick).heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).background(bg).padding(18.dp, 8.dp),
     contentAlignment = Alignment.Center,
 ) { Txt(text, T.label, color = fg, lines = 1) }
 
@@ -188,30 +228,29 @@ fun RoundButton(
     icon: ImageVector, says: String, onClick: () -> Unit, modifier: Modifier = Modifier,
     size: Dp = 48.dp, bg: Color = Color.Transparent, fg: Color = C0.ink, iconSize: Dp = 24.dp,
 ) = Box(
-    modifier.size(size).clip(CircleShape).background(bg).semantics { contentDescription = says }
-        .clickable(role = Role.Button, onClick = onClick),
+    modifier.size(size).tap(says, onClick = onClick).clip(CircleShape).background(bg),
     contentAlignment = Alignment.Center,
 ) { Icon(icon, fg, iconSize) }
 
 @Composable
 fun Field(
     value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier,
-    dark: Boolean = false, style: TextStyle = T.large, height: Dp = 56.dp, center: Boolean = false, spacing: TextUnit = TextUnit.Unspecified,
+    dark: Boolean = false, style: TextStyle = T.large, height: Dp = 56.dp, center: Boolean = false, spacing: TextUnit = TextUnit.Unspecified, tall: Int = 1,
     keyboard: KeyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), onDone: (() -> Unit)? = null,
     lead: (@Composable () -> Unit)? = null, trail: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val fg = if (dark) C0.white else C0.ink
     val align = if (center) TextAlign.Center else TextAlign.Start
     BasicTextField(
-        value, onChange, modifier.height(height), singleLine = true,
+        value, onChange, modifier.heightIn(min = height), singleLine = tall == 1, maxLines = tall,
         textStyle = style.merge(TextStyle(color = fg, textAlign = align, letterSpacing = spacing)),
         cursorBrush = SolidColor(C0.blue), keyboardOptions = keyboard,
         keyboardActions = KeyboardActions(onAny = { onDone?.invoke() }),
         decorationBox = { inner ->
             Row(
-                Modifier.fillMaxSize().clip(RoundedCornerShape(height / 2)).background(if (dark) C0.ink else C0.white)
-                    .border(1.dp, if (dark) Color(0xFF7A8496) else C0.line, RoundedCornerShape(height / 2))
-                    .padding(start = if (lead == null) 24.dp else 20.dp, end = if (trail == null) 24.dp else 8.dp),
+                Modifier.heightIn(min = height).clip(RoundedCornerShape(height / 2)).background(if (dark) C0.dim else C0.white)
+                    .border(1.dp, if (dark) C0.grey else C0.line, RoundedCornerShape(height / 2))
+                    .padding(start = if (lead == null) 20.dp else 18.dp, end = if (trail == null) 20.dp else 8.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 lead?.invoke()
@@ -230,7 +269,7 @@ fun Field(
 /** One person. An empty seat is a dashed ring. */
 @Composable
 fun Seat(name: String?, blue: Boolean, across: Dp, ring: Color = C0.white, lift: Dp = 0.dp) {
-    val color = if (blue) C0.blue else C0.pink
+    val color = if (blue) C0.blue else C0.heart
     Box(Modifier.size(across), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val r = size.minDimension / 2
@@ -246,42 +285,13 @@ fun Seat(name: String?, blue: Boolean, across: Dp, ring: Color = C0.white, lift:
     }
 }
 
-/** Host in blue, guest in pink on top, like the mark. A null name is an empty seat. */
+/** The two of them, the blue one always first in the picture. A null name is an empty seat. */
 @Composable
-fun Seats(host: String?, guest: String?, across: Dp, modifier: Modifier = Modifier, ring: Color = C0.white) =
+fun Seats(blue: String?, pink: String?, across: Dp, modifier: Modifier = Modifier, ring: Color = C0.white) =
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(-(across / 6))) {
-        Seat(host, true, across, ring)
-        Seat(guest, false, across, ring)
+        Seat(blue, true, across, ring)
+        Seat(pink, false, across, ring)
     }
-
-@Composable
-fun Mark(modifier: Modifier = Modifier) = Canvas(modifier.size(36.dp, 24.dp)) {
-    drawCircle(C0.blue, 12.dp.toPx(), Offset(24.dp.toPx(), 12.dp.toPx()))
-    drawCircle(C0.white, 9.dp.toPx(), Offset(10.dp.toPx(), 12.dp.toPx()))
-    drawCircle(C0.pink, 7.dp.toPx(), Offset(10.dp.toPx(), 12.dp.toPx()))
-}
-
-// ---- small pieces -----------------------------------------------------------
-
-/** The night scene used wherever there is no picture to show. */
-@Composable
-fun Scene(modifier: Modifier = Modifier) = Canvas(modifier.background(Color(0xFF10205A))) {
-    val k = maxOf(size.width / 390f, size.height / 220f)
-    val dx = (size.width - 390f * k) / 2
-    val dy = (size.height - 220f * k) / 2
-    fun x(v: Float) = dx + v * k
-    fun y(v: Float) = dy + v * k
-    drawCircle(Color(0xFFFF5C86), 36f * k, Offset(x(286f), y(78f)))
-    drawPath(Path().apply {
-        moveTo(x(0f), y(150f)); cubicTo(x(70f), y(112f), x(130f), y(124f), x(200f), y(150f))
-        cubicTo(x(270f), y(176f), x(330f), y(176f), x(390f), y(128f)); lineTo(x(390f), y(220f)); lineTo(x(0f), y(220f)); close()
-    }, C0.blue)
-    drawPath(Path().apply {
-        moveTo(x(0f), y(190f)); cubicTo(x(80f), y(156f), x(160f), y(172f), x(230f), y(188f))
-        cubicTo(x(300f), y(204f), x(340f), y(198f), x(390f), y(172f)); lineTo(x(390f), y(220f)); lineTo(x(0f), y(220f)); close()
-    }, C0.ink)
-    listOf(60f to 40f, 118f to 72f, 176f to 34f, 350f to 36f).forEach { (sx, sy) -> drawCircle(C0.white, 1.5f * k, Offset(x(sx), y(sy))) }
-}
 
 /** A picture of what was on: YouTube's own for its videos, the night scene for the rest. */
 @Composable
@@ -291,13 +301,6 @@ fun Thumb(m: Media?, modifier: Modifier) {
     val p = pic
     if (p != null) Image(p, null, modifier, contentScale = ContentScale.Crop) else Scene(modifier)
 }
-
-@Composable
-fun Bubble(text: String, mine: Boolean, dark: Boolean = false, faded: Boolean = false) = Box(
-    Modifier.clip(RoundedCornerShape(20.dp))
-        .background(if (mine) C0.blue.copy(alpha = if (faded) .6f else 1f) else if (dark) C0.dim else C0.soft)
-        .padding(horizontal = 16.dp, vertical = 8.dp)
-) { Txt(text, T.body, color = if (mine || dark) C0.white else C0.ink) }
 
 @Composable
 fun Check(on: Boolean, text: String, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) = Row(
@@ -328,7 +331,7 @@ fun Head(
     title: String, onBack: (() -> Unit)?, modifier: Modifier = Modifier, sub: String? = null, dark: Boolean = false,
     end: (@Composable () -> Unit)? = null,
 ) = Row(
-    modifier.fillMaxWidth().padding(start = 12.dp, end = 24.dp, top = 24.dp), verticalAlignment = Alignment.CenterVertically,
+    modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(4.dp),
 ) {
     val fg = if (dark) C0.white else C0.ink

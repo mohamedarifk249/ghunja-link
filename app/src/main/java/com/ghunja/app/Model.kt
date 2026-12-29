@@ -43,7 +43,8 @@ data class Snap(
     fun member(slot: Int) = members.firstOrNull { it.slot == slot }
 }
 
-data class Msg(val id: Long, val slot: Int, val cid: String, val body: String, val at: Long)
+/** One message. [re] is the [cid] of the message it answers. A bare [HEART] with [re] is a heart on that message. */
+data class Msg(val id: Long, val slot: Int, val cid: String, val body: String, val at: Long, val re: String? = null)
 
 data class Sess(val token: String, val slot: Int, val channel: String, val code: String)
 
@@ -73,12 +74,12 @@ fun parseSnap(j: JSONObject): Snap = Snap(
 )
 
 fun parseMsg(j: JSONObject) =
-    Msg(j.optLong("id"), j.getInt("slot"), j.getString("cid"), j.getString("body"), j.getLong("at"))
+    Msg(j.optLong("id"), j.getInt("slot"), j.getString("cid"), j.getString("body"), j.getLong("at"), j.str("re")?.takeIf { it.isNotEmpty() })
 
 fun parseMsgs(a: JSONArray?): List<Msg> = a?.objects().orEmpty().map(::parseMsg)
 
 fun Msg.toJson(): JSONObject =
-    JSONObject().put("id", id).put("slot", slot).put("cid", cid).put("body", body).put("at", at)
+    JSONObject().put("id", id).put("slot", slot).put("cid", cid).put("body", body).put("at", at).put("re", re ?: JSONObject.NULL)
 
 fun Sess.toJson(): JSONObject =
     JSONObject().put("token", token).put("slot", slot).put("channel", channel).put("code", code)

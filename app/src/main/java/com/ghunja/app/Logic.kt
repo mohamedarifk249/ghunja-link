@@ -122,6 +122,40 @@ object Links {
         link?.trimEnd('/')?.substringAfterLast('/')?.substringAfterLast('=')?.let(::cleanCode)?.takeIf(::isCode)
 }
 
+// ---- chat ------------------------------------------------------------------
+
+const val HEART = "\u2764\uFE0F"
+
+val Msg.isHeart get() = re != null && body == HEART
+
+/** The messages people read: hearts sit on them instead of standing on their own. */
+fun talk(all: List<Msg>): List<Msg> = all.filter { !it.isHeart }
+
+/** Who put a heart on which message. A second heart from the same person takes it back. */
+fun hearts(all: List<Msg>): Map<String, Set<Int>> {
+    val out = HashMap<String, MutableSet<Int>>()
+    for (m in all) if (m.isHeart) out.getOrPut(m.re!!) { mutableSetOf() }.let { if (!it.add(m.slot)) it.remove(m.slot) }
+    return out.filterValues { it.isNotEmpty() }
+}
+
+/** One to three emoji and nothing else: worth showing large. */
+fun onlyEmoji(text: String): Boolean {
+    var shown = 0
+    var joined = false
+    var i = 0
+    while (i < text.length) {
+        val c = text.codePointAt(i)
+        i += Character.charCount(c)
+        when {
+            c == 0x200D -> joined = true
+            c == 0xFE0F || c in 0x1F3FB..0x1F3FF -> {}
+            c in 0x1F000..0x1FAFF || c in 0x2600..0x27BF || c == 0x2B50 -> { if (!joined) shown++; joined = false }
+            else -> return false
+        }
+    }
+    return shown in 1..3
+}
+
 // ---- live sound -------------------------------------------------------------
 
 /** Asks the sender for stereo sound at a music bitrate; phone calls otherwise get mono. [sdp] is the answer we send back. */

@@ -6,11 +6,18 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +44,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -61,7 +69,7 @@ import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.flow.update
 
 /** What the person opened on top of the room. The room keeps running underneath. */
-private enum class Over { Nothing, WholeFilm, YouTube, Insta }
+private enum class Over { Nothing, WholeFilm, YouTube, Insta, Wishes }
 
 @Composable
 fun SessionScreen(ui: Ui) {
@@ -83,6 +91,7 @@ fun SessionScreen(ui: Ui) {
             if (!(src?.live?.mode == LiveRef.INSTA && src.by == ui.sess?.slot)) over = Over.Insta // already on the wall
         }
     }
+    LaunchedEffect(ui.search) { if (ui.search != null) over = Over.YouTube }
     BackHandler { leaving = true }
 
     Room(
@@ -93,16 +102,22 @@ fun SessionScreen(ui: Ui) {
             film = { pickFilm.launch(arrayOf("video/*")) },
             wholeFilm = { over = Over.WholeFilm },
             share = share,
+            wishes = { over = Over.Wishes },
         ), covered = over != Over.Nothing,
     )
-    if (over != Over.Nothing) {
+    // Pages rise over the room and sink back. The last one stays drawn while it sinks.
+    var last by remember { mutableStateOf(over) }
+    if (over != Over.Nothing) last = over
+    val sink = if (last == Over.Insta) ExitTransition.None else slideOutVertically(tween(220)) { it / 5 } + fadeOut(tween(180)) // Instagram's page moves to the wall at once
+    Show(over != Over.Nothing, enter = slideInVertically(tween(280)) { it / 5 } + fadeIn(tween(200)), exit = sink) {
         val close: () -> Unit = { over = Over.Nothing }
-        BackHandler(onBack = close)
+        BackHandler(over != Over.Nothing, close)
         Box(Modifier.fillMaxSize().background(C0.white).pointerInput(Unit) {}) {
-            when (over) {
+            when (last) {
                 Over.WholeFilm -> FilmScreen(ui, close)
-                Over.YouTube -> YouTubeScreen(close)
+                Over.YouTube -> YouTubeScreen(ui.search, close)
                 Over.Insta -> InstaScreen(ui, { share(LiveRef.INSTA) }, close)
+                Over.Wishes -> WishesScreen(close)
                 Over.Nothing -> {}
             }
         }
@@ -124,7 +139,7 @@ private fun rememberShare(): (String) -> Unit {
     if (explain) Dialog(onDismissRequest = { explain = false }) {
         Card {
             Txt("إذنين وبنبدا", T.title)
-            Txt("أندرويد حيسألك عن المايكروفون. دا الطريق الوحيد لصوت الفيديو، وغنجة ما بتسجّل صوتك ولا بترسله.", T.body, color = C0.grey)
+            Txt("أندرويد حيسألك عن المايكروفون. دا الطريق الوحيد لصوت الفيديو، وrerewatch ما بيسجّل صوتك ولا بيرسله.", T.body, color = C0.grey)
             Txt("بعده حيسألك عن مشاركة الشاشة. الإشعارات البتظهر فوق الفيديو ممكن تظهر للزول المعاك.", T.body, color = C0.grey)
             BigButton("تمام", {
                 explain = false
@@ -146,10 +161,10 @@ private fun LeaveDialog(ui: Ui, onClose: () -> Unit) {
     var wipe by remember { mutableStateOf(false) }
     Dialog(onDismissRequest = onClose) {
         Card {
-            Txt("تطلع من الجلسة؟", T.title)
+            Txt(me("تطلع من الجلسة؟", "تطلعي من الجلسة؟"), T.title)
             Txt("الشات بيفضل محفوظ في موبايلك. المرة الجاية بتفتحوا جلسة بكود جديد.", T.body, color = C0.grey)
-            if (film != null) Check(wipe, "امسح نسخة الفلم من غنجة", { wipe = it })
-            BigButton("اطلع", {
+            if (film != null) Check(wipe, "امسح نسخة الفلم من التطبيق", { wipe = it })
+            BigButton(me("اطلع", "اطلعي"), {
                 onClose()
                 Core.leave()
                 if (wipe && film != null) Films.forget(film)
@@ -162,7 +177,7 @@ private fun LeaveDialog(ui: Ui, onClose: () -> Unit) {
 // ---- waiting for the other one -------------------------------------------------
 
 fun inviteText(code: String) =
-    "تعال نحضر سوا في غنجة.\nالكود: $code" + if (BuildConfig.INVITE.isEmpty()) "" else "\n${BuildConfig.INVITE}$code"
+    them("تعال", "تعالي") + " نحضر سوا في rerewatch.\nالكود: $code" + if (BuildConfig.INVITE.isEmpty()) "" else "\n${BuildConfig.INVITE}$code"
 
 fun invite(c: Context, ui: Ui) {
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, inviteText(ui.snap?.code ?: ui.sess?.code.orEmpty()))
@@ -176,7 +191,7 @@ fun Invite(ui: Ui, modifier: Modifier) {
     val code = ui.snap?.code ?: ui.sess?.code.orEmpty()
     var copied by remember { mutableStateOf(false) }
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp, 12.dp, 20.dp, 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Txt("أرسل ليه الكود أو الرابط، ولما يدخل بيقعد جنبك هنا.", T.body, Modifier.fillMaxWidth(), color = C0.grey, align = TextAlign.Center)
+        Txt(me(them("أرسل ليه الكود أو الرابط، ولما يدخل بيقعد جنبك هنا.", "أرسل ليها الكود أو الرابط، ولما تدخل بتقعد جنبك هنا."), "أرسلي ليه الكود أو الرابط، ولما يدخل بيقعد جنبك هنا."), T.body, Modifier.fillMaxWidth(), color = C0.grey, align = TextAlign.Center)
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(C0.soft).padding(20.dp, 12.dp)
                 .semantics(mergeDescendants = true) { contentDescription = "كود الجلسة " + code.toList().joinToString(" ") },
@@ -185,9 +200,9 @@ fun Invite(ui: Ui, modifier: Modifier) {
             Txt("كود الجلسة", T.caption, color = C0.grey)
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { Txt(code, T.number, spacing = 8.sp) }
         }
-        BigButton("أرسل الدعوة", { invite(c, ui) })
-        BigButton(if (copied) "اتنسخ" else "انسخ الكود", {
-            (c.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("غنجة", code))
+        BigButton(me("أرسل الدعوة", "أرسلي الدعوة"), { invite(c, ui) })
+        BigButton(if (copied) "اتنسخ" else me("انسخ الكود", "انسخي الكود"), {
+            (c.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("rerewatch", code))
             copied = true
         }, main = false)
     }
@@ -202,7 +217,7 @@ fun InviteLine(ui: Ui) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Txt("الكود ${ui.snap?.code.orEmpty()}", T.label, Modifier.weight(1f))
-        SmallButton("أرسل الدعوة", { invite(c, ui) }, bg = C0.blue, fg = C0.white)
+        SmallButton(me("أرسل الدعوة", "أرسلي الدعوة"), { invite(c, ui) }, bg = C0.blue, fg = C0.white)
     }
 }
 
@@ -211,29 +226,36 @@ fun InviteLine(ui: Ui) {
 @Composable
 fun Picker(ui: Ui, doors: Doors, modifier: Modifier) {
     var link by rememberSaveable { mutableStateOf("") }
+    val wishes by Wishes.items.collectAsState()
+    val next = wishes.filter { !it.done }
     val go: () -> Unit = {
         val m = Links.media(if ("://" in link) link else "https://$link")
-        if (m != null) { Core.open(m); link = "" } else Core.toast("الرابط دا ما بيشتغل في غنجة. جرّب يوتيوب أو ريل أو رابط فلم مباشر.")
+        if (m != null) { Core.open(m); link = "" } else Core.toast(me("الرابط دا ما بيشتغل هنا. جرّب يوتيوب أو ريل أو رابط فلم مباشر.", "الرابط دا ما بيشتغل هنا. جرّبي يوتيوب أو ريل أو رابط فلم مباشر."))
     }
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp, 8.dp, 16.dp, 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FilmCard(ui)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Tile(Ic.youtube, C0.pink, C0.pinkTint, "يوتيوب", "اتصفّح واختار", Modifier.weight(1f), doors.youtube)
+            Tile(Ic.youtube, C0.pink, C0.pinkTint, "يوتيوب", me("اتصفّح واختار", "اتصفّحي واختاري"), Modifier.weight(1f), doors.youtube)
             Tile(Ic.film, C0.blue, C0.blueTint, "فلم من جهازك", "بيفتح طوالي للاتنين", Modifier.weight(1f), doors.film)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Tile(Ic.reel, C0.ink, C0.soft, "ريلز انستا", "قلّب وهو شايف معاك", Modifier.weight(1f), doors.insta)
-            Tile(Ic.screen, C0.ink, C0.soft, "شاشتي", "أي تطبيق تفتحه", Modifier.weight(1f)) { doors.share(LiveRef.SCREEN) }
+            Tile(Ic.reel, C0.ink, C0.soft, "ريلز انستا", me(them("قلّب وهو شايف معاك", "قلّب وهي شايفة معاك"), "قلّبي وهو شايف معاكي"), Modifier.weight(1f), doors.insta)
+            Tile(Ic.screen, C0.ink, C0.soft, "شاشتي", me("أي تطبيق تفتحه", "أي تطبيق تفتحيه"), Modifier.weight(1f)) { doors.share(LiveRef.SCREEN) }
         }
         Field(
-            link, { link = it }, "أو الصق رابط", Modifier.fillMaxWidth(), style = T.body, height = 56.dp,
+            link, { link = it }, me("أو الصق رابط", "أو الصقي رابط"), Modifier.fillMaxWidth(), style = T.body, height = 56.dp,
             keyboard = KeyboardOptions(imeAction = ImeAction.Go), onDone = go,
             lead = { Icon(Ic.link, C0.grey, 20.dp) },
-            trail = { if (link.isNotBlank()) RoundButton(Ic.play, "شغّل الرابط", go, size = 40.dp, bg = C0.blue, fg = C0.white, iconSize = 16.dp) },
+            trail = { Show(link.isNotBlank()) { RoundButton(Ic.play, "شغّل الرابط", go, size = 40.dp, bg = C0.blue, fg = C0.white, iconSize = 16.dp) } },
         )
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt("من لستتكم", T.subtitle, Modifier.weight(1f))
+            SmallButton(if (next.isEmpty()) "اكتبوا فيها" else "الكل", doors.wishes, bg = Color.Transparent, fg = C0.blue)
+        }
+        next.take(3).forEach { key(it.id) { WishRow(it, full = false) } }
         Txt(
-            "النت ضعيف شديد؟ أرسل الفلم كامل قبل الحضور", T.caption,
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button, onClick = doors.wholeFilm).padding(12.dp, 14.dp),
+            me("النت ضعيف شديد؟ أرسل الفلم كامل قبل الحضور", "النت ضعيف شديد؟ أرسلي الفلم كامل قبل الحضور"), T.caption,
+            Modifier.fillMaxWidth().tap(onClick = doors.wholeFilm).padding(12.dp, 14.dp),
             color = C0.blue, align = TextAlign.Center,
         )
     }
@@ -241,7 +263,7 @@ fun Picker(ui: Ui, doors: Doors, modifier: Modifier) {
 
 @Composable
 private fun Tile(icon: ImageVector, color: Color, bg: Color, title: String, note: String, modifier: Modifier, onClick: () -> Unit) = Column(
-    modifier.heightIn(min = 116.dp).clip(RoundedCornerShape(24.dp)).background(bg).clickable(role = Role.Button, onClick = onClick).padding(16.dp),
+    modifier.tap(onClick = onClick).heightIn(min = 116.dp).clip(RoundedCornerShape(24.dp)).background(bg).padding(16.dp),
     verticalArrangement = Arrangement.spacedBy(2.dp),
 ) {
     Icon(icon, color, 28.dp)
@@ -250,23 +272,26 @@ private fun Tile(icon: ImageVector, color: Color, bg: Color, title: String, note
     Txt(note, T.caption, color = C0.grey)
 }
 
-// ---- browsing inside Ghunja --------------------------------------------------------
+// ---- browsing inside the app --------------------------------------------------------
 
 /** YouTube's own site. The first video opened here becomes the one on the wall. */
 @Composable
-private fun YouTubeScreen(onClose: () -> Unit) {
+private fun YouTubeScreen(search: String?, onClose: () -> Unit) {
     val c = LocalContext.current
     val web = remember {
         var done = false
         browser(c) { url ->
             val v = Links.video(url)
             if (v != null && !done) { done = true; Core.open(v); onClose() }
-        }.also { it.loadUrl("https://m.youtube.com/") }
+        }.also {
+            it.loadUrl(if (search == null) "https://m.youtube.com/" else "https://m.youtube.com/results?search_query=${Uri.encode(search)}")
+            if (search != null) Core.ui.update { u -> u.copy(search = null) }
+        }
     }
     DisposableEffect(web) { onDispose { web.loadUrl("about:blank"); (web.parent as? ViewGroup)?.removeView(web); web.destroy() } }
     BackHandler { if (web.canGoBack()) web.goBack() else onClose() }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        Head("اختار من يوتيوب", onClose, Modifier.padding(bottom = 8.dp), sub = "أول فيديو تفتحه بيشتغل في الجلسة")
+        Head(me("اختار من يوتيوب", "اختاري من يوتيوب"), onClose, Modifier.padding(bottom = 8.dp), sub = "أول فيديو تفتحه بيشتغل في الجلسة")
         Held(web, Modifier.fillMaxWidth().weight(1f))
     }
 }
@@ -285,8 +310,8 @@ private fun InstaScreen(ui: Ui, onShare: () -> Unit, onClose: () -> Unit) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Head(
             "ريلز انستا", onClose, Modifier.padding(bottom = 8.dp),
-            sub = if (secret) "سجّل دخولك. مافي زول شايف الصفحة دي" else "جاهز؟ شاركه مع ${ui.otherName}",
-            end = { if (!secret) SmallButton("شاركه", onShare, bg = C0.blue, fg = C0.white) },
+            sub = if (secret) me("سجّل دخولك. مافي زول شايف الصفحة دي", "سجّلي دخولك. مافي زول شايف الصفحة دي") else me("جاهز؟ شاركه مع ${ui.otherName}", "جاهزة؟ شاركيه مع ${ui.otherName}"),
+            end = { if (!secret) SmallButton(me("شاركه", "شاركيه"), onShare, bg = C0.blue, fg = C0.white) },
         )
         Held(web, Modifier.fillMaxWidth().weight(1f))
     }
@@ -304,9 +329,9 @@ private fun FilmCard(ui: Ui) {
         j != null && j.stage != Stage.Done -> TransferCard(ui, j)
         film == null -> {}
         !here && !mine -> DarkCard {
-            Txt("${ui.otherName} مرسل ليك فلم", T.subtitle, color = C0.white)
+            Txt("${ui.otherName} ${them("مرسل", "مرسلة")} ليك فلم", T.subtitle, color = C0.white)
             Txt("${film.name}، ${sizeText(film.size)}", T.caption, color = C0.pale, lines = 2)
-            BigButton(if (Films.metered()) "نزّله بباقة الموبايل" else "نزّل الفلم", {
+            BigButton(if (Films.metered()) me("نزّله بباقة الموبايل", "نزّليه بباقة الموبايل") else me("نزّل الفلم", "نزّلي الفلم"), {
                 if (Films.metered()) Films.wifiOnly = false
                 Films.receive()
             })
@@ -320,7 +345,7 @@ private fun FilmCard(ui: Ui) {
         here && mine -> DarkCard {
             Txt("بينزل عند ${ui.otherName}", T.subtitle, color = C0.white)
             ProgressLine(film.got.toFloat() / film.parts)
-            Txt("${film.got * 100 / film.parts}%، بيكمّل حتى لو قفلت غنجة", T.caption, color = C0.pale)
+            Txt("${film.got * 100 / film.parts}%، بيكمّل حتى لو قفلت التطبيق", T.caption, color = C0.pale)
         }
     }
 }
@@ -391,7 +416,7 @@ private fun FilmScreen(ui: Ui, onBack: () -> Unit) {
             }
         } else {
             Row(Modifier.padding(24.dp, 16.dp, 24.dp, 0.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Scene(Modifier.size(72.dp).clip(RoundedCornerShape(24.dp)))
+                Scene(Modifier.size(96.dp, 64.dp).clip(RoundedCornerShape(16.dp)))
                 Column(Modifier.weight(1f)) {
                     Txt(p.name, T.subtitle, lines = 2)
                     Txt("${timeText(p.durationMs / 1000.0)}، ${sizeText(p.size)}", T.body, color = C0.grey)
@@ -420,12 +445,12 @@ private fun FilmScreen(ui: Ui, onBack: () -> Unit) {
         Column(Modifier.padding(24.dp)) { FilmCard(ui) }
         Spacer(Modifier.weight(1f))
         Column(Modifier.padding(24.dp, 0.dp, 24.dp, 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Check(wifi, "أرسل بالواي فاي بس", { wifi = it; Films.wifiOnly = it })
-            if (p != null) BigButton("أرسل الفلم", {
+            Check(wifi, me("أرسل بالواي فاي بس", "أرسلي بالواي فاي بس"), { wifi = it; Films.wifiOnly = it })
+            if (p != null) BigButton(me("أرسل الفلم", "أرسلي الفلم"), {
                 if (Build.VERSION.SDK_INT >= 33) notify.launch(Manifest.permission.POST_NOTIFICATIONS)
                 Films.send(p, quality)
             }, enabled = !busy)
-            BigButton(if (p == null) "اختار الفلم" else "اختار فلم تاني", { pick.launch(arrayOf("video/*")) }, main = p == null, enabled = !busy)
+            BigButton(if (p == null) me("اختار الفلم", "اختاري الفلم") else me("اختار فلم تاني", "اختاري فلم تاني"), { pick.launch(arrayOf("video/*")) }, main = p == null, enabled = !busy)
         }
     }
 }

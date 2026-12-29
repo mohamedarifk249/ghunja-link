@@ -4,16 +4,17 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <!-- Android asks for this to send the sound of what the phone is playing. Ghunja never opens the microphone. -->
+    <!-- Android asks for this to send the sound of what the phone is playing. The app never opens the microphone. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
-    <!-- usesCleartextTraffic: some direct film links are plain http. Ghunja's own server is https only. -->
+    <!-- usesCleartextTraffic: some direct film links are plain http. Our own server is https only. -->
     <application
         android:name=".App"
         android:allowBackup="false"

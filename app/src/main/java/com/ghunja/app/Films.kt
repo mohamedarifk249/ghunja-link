@@ -206,7 +206,7 @@ class FilmService : Service() {
 
     /** Android 15 limits this kind of work to 6 hours a day in the background. It carries on when the app is opened. */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        Films.job.value = Films.job.value?.copy(hold = "افتح غنجة عشان يكمّل")
+        Films.job.value = Films.job.value?.copy(hold = me("افتح التطبيق عشان يكمّل", "افتحي التطبيق عشان يكمّل"))
         stopSelf()
     }
 
@@ -397,7 +397,7 @@ class FilmService : Service() {
             update(Films.job.value!!.copy(progress = got.toFloat() / f.parts))
             while (got < f.parts) {
                 val r = insist { Net.film(ask("get", token, f.id, got)) }
-                if (r.getInt("got") > got) throw Stop("نسخة الفلم ما كاملة. خلّي ${u.otherName} يرسله تاني.")
+                if (r.getInt("got") > got) throw Stop("نسخة الفلم ما كاملة. خلّي ${u.otherName} ${them("يرسله", "ترسله")} تاني.")
                 val urls = r.getJSONArray("urls")
                 if (urls.length() == 0) { // caught up with the sender
                     delay(4000)
@@ -436,7 +436,7 @@ class FilmService : Service() {
             Stage.Send -> "الفلم بيترسل"
             Stage.Receive -> "الفلم بينزل"
             Stage.Done -> "الفلم جاهز"
-            else -> "غنجة"
+            else -> "rerewatch"
         }
         val n = Notification.Builder(this, "film")
             .setSmallIcon(R.drawable.ic_note).setContentTitle(title).setContentText(j?.hold ?: j?.name)

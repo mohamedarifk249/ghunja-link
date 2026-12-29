@@ -193,7 +193,7 @@ class CastService : Service() {
         nm.createNotificationChannel(NotificationChannel("cast", "مشاركة الشاشة", NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, 1, Intent(this, CastService::class.java).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, "cast").setSmallIcon(R.drawable.ic_note)
-            .setContentTitle("${Core.ui.value.otherName} شايف معاك").setContentText("اضغط هنا عشان ترجع لغنجة")
+            .setContentTitle("${Core.ui.value.otherName} ${them("شايف", "شايفة")} معاك").setContentText(me("اضغط هنا عشان ترجع للجلسة", "اضغطي هنا عشان ترجعي للجلسة"))
             .setContentIntent(home(this)).setOngoing(true)
             .addAction(Notification.Action.Builder(null, "وقّف المشاركة", stop).build())
             .build()
