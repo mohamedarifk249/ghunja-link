@@ -1,0 +1,21 @@
+0.3s code CB8X
+16.3s piece 0 up 200
+19.1s piece 1 up 200
+21.2s piece 2 up 200
+24.0s piece 3 up 200
+27.0s piece 4 up 200
+30.2s phone wait: null running: true pos: 0.0
+33.3s phone wait: null running: true pos: 0.0
+36.5s phone wait: null running: true pos: 0.0
+39.7s phone wait: null running: true pos: 0.0
+42.8s phone wait: null running: true pos: 0.0
+46.0s phone wait: null running: true pos: 0.0
+49.2s phone wait: null running: true pos: 0.0
+52.3s phone wait: null running: true pos: 0.0
+55.5s phone wait: null running: true pos: 0.0
+58.7s phone wait: null running: true pos: 0.0
+61.8s phone wait: null running: true pos: 0.0
+65.0s phone wait: null running: true pos: 0.0
+68.2s phone wait: null running: true pos: 0.0
+71.4s phone wait: null running: true pos: 0.0
+72.2s pdrop {"gone":5}

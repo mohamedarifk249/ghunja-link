@@ -1,0 +1,7 @@
+Starting: Intent { cmp=com.ghunja.app/.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.ghunja.app/.MainActivity
+TotalTime: 3339
+WaitTime: 3341
+Complete

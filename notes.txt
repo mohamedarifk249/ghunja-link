@@ -1,0 +1,7 @@
+-rw-r--r-- 1 runner runner 12466939 Dec 31 21:04 ghunja.apk
+Success
+relay: ok   turn:global.relay.metered.ca:80 815 ms 
+relay: ok   turn:global.relay.metered.ca:80?transport=tcp 268 ms 
+relay: ok   turn:global.relay.metered.ca:443 249 ms 
+relay: ok   turns:global.relay.metered.ca:443?transport=tcp 253 ms 
+relay: done
