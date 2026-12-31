@@ -1,0 +1,37 @@
+ok   session opens with a code
+ok   live channel opens
+ok   second phone joins
+ok   third phone is refused
+ok   first phone hears about it live
+ok   plays once both are ready
+ok   a pause reaches the other phone
+     in 426 ms from this machine
+ok   chat arrives live
+ok   chat is also there after a reconnect
+ok   a reply says what it answers
+ok   two lists become one
+ok   a watched one is ticked
+ok   and the list empties again
+ok   a video that will not open holds the other phone, and says so
+ok   the other one may start without waiting
+ok   and is joined again once the late one is ready
+ok   faults can be noted
+ok   a live film can be put on
+ok   phones are told how to find each other
+ok   strangers are told nothing
+ok   a note goes straight from phone to phone
+ok   a link for one piece of a film
+ok   the piece uploads
+ok   the other phone finds it
+ok   only the phone with the film may add pieces
+ok   the piece is removed
+ok   film is announced
+ok   only the owner may upload
+ok   upload links
+ok   part 0 uploads 200
+ok   part 1 uploads 200
+ok   download links
+ok   the part comes back unchanged
+ok   film is complete
+ok   film is removed
+ALL SERVER CHECKS PASSED
