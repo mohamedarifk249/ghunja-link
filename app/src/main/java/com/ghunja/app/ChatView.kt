@@ -218,8 +218,9 @@ private fun Said(
                 }
             }
         }
-        if (end || loves.isNotEmpty()) Txt(
-            if (m.id == 0L) (if (offline) "بتصل أول ما النت يرجع" else "بتتبعت...") else if (end) hourText(m.at) else "",
+        if (!end && loves.isNotEmpty()) Box(Modifier.size(10.dp))
+        if (end) Txt(
+            if (m.id == 0L) (if (offline) "بتصل أول ما النت يرجع" else "بتتبعت...") else hourText(m.at),
             T.caption, Modifier.padding(start = 8.dp, end = 8.dp, top = if (loves.isNotEmpty()) 10.dp else 1.dp), color = C0.grey,
         )
     }

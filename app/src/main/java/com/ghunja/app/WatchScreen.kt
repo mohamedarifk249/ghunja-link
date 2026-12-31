@@ -122,6 +122,9 @@ private class Now {
     var shape by mutableFloatStateOf(16f / 9f)
     var count by mutableIntStateOf(0)
     var phase by mutableStateOf(Phase.Loading)
+    var raw by mutableStateOf(false)
+    var ad by mutableStateOf(false)
+    var login by mutableStateOf(false)
     var touched by mutableIntStateOf(0) // counts touches on the controls, so they stay while in use
 }
 
@@ -154,14 +157,14 @@ fun Room(ui: Ui, doors: Doors, covered: Boolean) {
     val alone = ui.other?.gone != false
     val wide = src != null && LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     // Instagram and the shared screen have no time bar: the one who shares them holds the wheel.
-    val free = live != null && live.mode != LiveRef.FILM
+    val free = live != null && !live.isFilm
     val now = remember(src?.id) { Now() }
     val job by Films.job.collectAsState()
     val here = src?.kind != "film" || remember(src.ref, job?.stage) { Films.playable(src.ref) != null }
     val engine = remember(src?.id, here) { src?.let { engineFor(c, it, ui.snap?.let { s -> Core.position(s) } ?: 0.0) } }
     val voices = remember(ui.snap?.members, ui.name) { ui.voices() }
     var reply by remember { mutableStateOf<Msg?>(null) }
-    val steer = src != null && !free && src.kind != "youtube" // our own picture: taps on it are ours too
+    val steer = src != null && !free && !now.raw // taps on the picture are ours, unless YouTube has something to press on it
     var tab by rememberSaveable(src?.id, alone) { mutableStateOf(if (src == null && !alone) Tab.Pick else Tab.Talk) }
 
     DisposableEffect(engine) { onDispose { engine?.release() } }
@@ -172,6 +175,9 @@ fun Room(ui: Ui, doors: Doors, covered: Boolean) {
             now.count = count
             now.phase = engine.phase
             now.shape = engine.shape
+            now.raw = engine.raw
+            now.ad = engine.ad
+            now.login = engine.login
         }
     }
 
@@ -254,7 +260,7 @@ fun Room(ui: Ui, doors: Doors, covered: Boolean) {
                 )
                 if (steer) Taps(now) { Core.act(if (ui.snap?.playing == true) "pause" else "play") }
                 Overlay(ui, src, engine, now, mine, doors)
-                if (live != null && now.phase != Phase.Loading && !(mine && free)) LiveMark(Modifier.align(Alignment.TopStart).padding(12.dp))
+                if (live != null && live.mode != LiveRef.PIECES && now.phase != Phase.Loading && !(mine && free)) LiveMark(Modifier.align(Alignment.TopStart).padding(12.dp))
             }
             if (engine !is LiveWeb) Corners(20.dp)
         }
@@ -555,13 +561,17 @@ private fun Overlay(ui: Ui, src: Src, engine: Engine?, now: Now, mine: Boolean, 
     val sharing by Screen.mode.collectAsState()
     val name = ui.otherName
     val with = other != null && !other.gone
+    val holding = with && ui.snap?.playing == true && other?.skip != true && (other?.wait == "load" || other?.wait == "buffer" || other?.wait == "stuck")
+    var long by remember(src.id) { mutableStateOf(false) } // waited long enough to be offered a way out
+    LaunchedEffect(src.id, holding) { long = false; if (holding) { delay(12_000); long = true } }
+    val goOn = me(them("ابدا وهو يلحق", "ابدا وهي تلحق"), "ابدي وهو يلحق")
     when {
         engine == null && live != null -> Note(ui, "الفلم ما لقيناه", "ممكن يكون اتنقل أو اتمسح من موبايلك.", mine = true, action = me("اختاره تاني", "اختاريه تاني"), onAction = doors.film)
         engine == null -> Note(ui, "الفلم ما موجود عندك", them("خلّي $name يشغّله مباشر أو يرسله.", "خلّي $name تشغّله مباشر أو ترسله."))
         now.phase == Phase.Failed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) { // leaves YouTube's own words readable
             Note(ui, "الفيديو دا ما اشتغل", engine.trouble.ifEmpty { "الموبايل ما قدر يشغّل نوع الملف دا." }, mine = true)
         }
-        live != null && live.mode != LiveRef.FILM && mine -> when {
+        live != null && !live.isFilm && mine -> when {
             sharing != live.mode -> Note(ui, "المشاركة وقفت", them("$name ما شايف حاجة هسي.", "$name ما شايفة حاجة هسي."), action = me("شارك تاني", "شاركي تاني")) { doors.share(live.mode) }
             live.mode == LiveRef.SCREEN -> Shared(name, with, line == Line.State.On)
             with && line != Line.State.On -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) { Whisper("بنوصّل الصورة لـ$name...") }
@@ -575,12 +585,20 @@ private fun Overlay(ui: Ui, src: Src, engine: Engine?, now: Now, mine: Boolean, 
         }
         ui.offline -> Note(ui, "النت قطع عندك", "بيكمّل براه أول ما يرجع", mine = true)
         other?.wait == "offline" && !other.gone -> Note(ui, "النت قطع عند ${other.name}", "وقّفنا الفيديو لحدي ما يرجع", action = "كمّل براي") { Core.goAlone() }
-        live != null && !mine && now.phase != Phase.Ready ->
-            if (line == Line.State.Blocked) Note(ui, "الاتصال المباشر ما نجح", if (live.mode == LiveRef.FILM) "شبكة واحد فيكم مانعاه. جرّبوا واي فاي، أو خلّي $name يرسل الفلم كامل." else "شبكة واحد فيكم مانعاه. جرّبوا واي فاي بدل باقة الموبايل.", mine = true)
-            else Note(ui, "لحظة...", "بنوصّل الصورة من $name", mine = true)
+        live != null && !mine && now.phase != Phase.Ready -> when {
+            live.mode == LiveRef.PIECES -> Note(ui, "لحظة...", if (now.phase == Phase.Loading) "الفلم جاي عن طريق السيرفر، أول مرة بياخد شوية" else "بنجيب الباقي من الفلم", mine = true)
+            line == Line.State.Blocked && live.isFilm -> Note(ui, "لحظة...", "الطريق المباشر مقفول، بنجيب الفلم عن طريق السيرفر", mine = true)
+            line == Line.State.Blocked -> Note(ui, "الصورة ما قادرة تصل", "شبكة واحد فيكم مانعاها. لسه بنحاول، ولو في واي فاي جرّبوه.", mine = true)
+            else -> Note(ui, "لحظة...", "بنوصّل الصورة من $name", mine = true)
+        }
+        now.login -> Note(ui, "يوتيوب طالب تسجيل دخول", "مرة واحدة بس، وبعدها بيشتغل عادي.", mine = true, action = me("سجّل الدخول", "سجّلي الدخول"), onAction = doors.youtube)
+        // YouTube's picture stays in sight and in reach: it may show an advert, or its own play button.
+        now.ad -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) { Whisper(me("إعلان من يوتيوب، تخطّاه أول ما يظهر الزر", "إعلان من يوتيوب، تخطّيه أول ما يظهر الزر")) }
+        src.kind == "youtube" && ui.snap?.playing == true && now.phase == Phase.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) { Whisper(Lines.loading(src.id.hashCode().toLong())) }
         ui.snap?.playing == true && now.phase == Phase.Loading -> Note(ui, "لحظة...", Lines.loading(src.id.hashCode().toLong()), mine = true)
-        ui.snap?.playing == true && with && (other?.wait == "load" || other?.wait == "buffer") ->
-            Note(ui, "لحظة...", if (live != null) "بنوصّل الصورة لـ$name" else "الفيديو بيحمّل عند $name")
+        holding && other?.wait == "stuck" -> Note(ui, if (live != null) "الصورة ما وصلت $name" else "الفيديو ما فتح عند $name", "لسه بنحاول هناك. تقدروا تنتظروا أو تبدوا.", action = goOn) { Core.startNow() }
+        holding && long -> Note(ui, "منتظرين $name", if (live != null) "الصورة لسه في الطريق" else "الفيديو لسه بيحمّل هناك", action = goOn) { Core.startNow() }
+        holding -> Note(ui, "لحظة...", if (live != null) "بنوصّل الصورة لـ$name" else "الفيديو بيحمّل عند $name")
     }
 }
 

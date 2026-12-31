@@ -42,7 +42,9 @@ Deno.serve(async (req) => {
         await removeParts(f.id, 0, f.parts);
         await call("sweep_done", { p_film: f.id });
       }
-      return reply({ swept: old.length });
+      const pieces: string[] = await call("piece_sweep");
+      for (let i = 0; i < pieces.length; i += 100) await films.remove(pieces.slice(i, i + 100));
+      return reply({ swept: old.length, pieces: pieces.length });
     }
 
     if (b.op === "drop") {
@@ -50,6 +52,37 @@ Deno.serve(async (req) => {
       if (f.error) return reply(f, 404);
       await removeParts(b.film, 0, f.parts);
       return reply({});
+    }
+
+    // A film sent in short pieces while it plays. "pput" also reports the piece that has just arrived in [done].
+    if (b.op === "pput" || b.op === "pget") {
+      const put = b.op === "pput";
+      const f = await call("piece_step", {
+        p_token: b.token, p_src: b.src, p_done: put && Number.isInteger(b.done) ? b.done : null,
+        p_from: put ? 0 : int(b.from), p_n: put ? 0 : int(b.n),
+      });
+      if (f.error) return reply(f, 404);
+      if (f.owner !== put) return reply({ error: "side" }, 403);
+      if (put) {
+        if (!Number.isInteger(b.i)) return reply({});
+        if (f.count > 200) return reply({ error: "full" }, 409);
+        const { data, error } = await films.createSignedUploadUrl(`${b.src}/p${int(b.i)}`, { upsert: true });
+        if (error) throw new Error(`sign: ${error.message}`);
+        return reply({ url: data.signedUrl });
+      }
+      if (f.have.length === 0) return reply({ urls: [] });
+      const { data, error } = await films.createSignedUrls(f.have.map((i: number) => `${b.src}/p${i}`), 3600);
+      if (error) throw new Error(`sign: ${error.message}`);
+      return reply({ urls: data.map((d, k) => ({ part: f.have[k], url: d.signedUrl })).filter((u) => u.url) });
+    }
+
+    if (b.op === "pdrop") {
+      const list = Array.isArray(b.list) ? b.list.filter((i: unknown) => Number.isInteger(i)) : null;
+      const f = await call("piece_drop", { p_token: b.token, p_src: b.src, p_list: list });
+      if (f.error) return reply(f, 404);
+      const paths = f.gone.map((i: number) => `${b.src}/p${i}`);
+      for (let i = 0; i < paths.length; i += 100) await films.remove(paths.slice(i, i + 100));
+      return reply({ gone: paths.length });
     }
 
     if (b.op !== "put" && b.op !== "get") return reply({ error: "op" }, 400);

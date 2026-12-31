@@ -194,7 +194,7 @@ private fun Past(last: Last) {
         m.kind == "youtube" -> "فيديو يوتيوب"
         else -> "فيديو"
     }
-    val canGoOn = m != null && (m.live == null || (m.live?.mode == LiveRef.FILM && last.mine))
+    val canGoOn = m != null && (m.live == null || (m.live?.isFilm == true && last.mine))
     AnimatedContent(sure, Modifier.fillMaxWidth(), transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) }, label = "past") { asking ->
         Row(
             Modifier.fillMaxWidth().then(if (asking) Modifier else Modifier.tap { Core.resume(last) }).heightIn(min = 84.dp)

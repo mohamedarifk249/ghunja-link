@@ -13,8 +13,12 @@ data class Src(val id: String, val kind: String, val ref: String, val title: Str
 data class LiveRef(val mode: String, val key: String = "", val length: Double = 0.0) {
     fun text(): String = JSONObject().put("m", mode).put("k", key).put("d", length).toString()
 
+    /** A film from one phone's own storage, however it travels: it has a time bar, and both of them steer it. */
+    val isFilm get() = mode == FILM || mode == PIECES
+
     companion object {
         const val FILM = "film"
+        const val PIECES = "pieces" // a film too, but through the server
         const val INSTA = "insta"
         const val SCREEN = "screen"
         fun of(kind: String, ref: String): LiveRef? = if (kind != "live") null else runCatching {
@@ -27,7 +31,8 @@ data class LiveRef(val mode: String, val key: String = "", val length: Double = 
 val Src.live get() = LiveRef.of(kind, ref)
 val Media.live get() = LiveRef.of(kind, ref)
 
-data class Member(val slot: Int, val name: String, val wait: String?, val gone: Boolean)
+/** [wait]: load, buffer, stuck (will not open there) or offline. [skip] = the video goes on without waiting for this one. */
+data class Member(val slot: Int, val name: String, val wait: String?, val gone: Boolean, val skip: Boolean = false)
 
 data class Film(
     val id: String, val slot: Int, val name: String, val size: Long,
@@ -63,7 +68,7 @@ fun parseSnap(j: JSONObject): Snap = Snap(
     pos = j.getDouble("pos"),
     posAt = j.getLong("pos_at"),
     members = j.optJSONArray("members")?.objects().orEmpty().map {
-        Member(it.getInt("slot"), it.getString("name"), it.str("wait"), it.getBoolean("gone"))
+        Member(it.getInt("slot"), it.getString("name"), it.str("wait"), it.getBoolean("gone"), it.optBoolean("skip"))
     },
     film = j.optJSONObject("film")?.let {
         Film(

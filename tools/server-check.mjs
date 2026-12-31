@@ -71,6 +71,16 @@ check(l.items.find(i => i.id === wb).done, 'a watched one is ticked');
 await rpc('wish_drop', { p_list: la, p_id: wa });
 check((await rpc('wish_drop', { p_list: la, p_id: wb })).items.length === 0, 'and the list empties again');
 
+// Waiting is said honestly, and can be cut short.
+await rpc('act', { p_token: b.token, p_src: s.src.id, p_act: 'play', p_pos: 0 });
+s = (await rpc('wait_say', { p_token: b.token, p_src: s.src.id, p_wait: 'stuck' })).state;
+check(!s.running && s.members[1].wait === 'stuck', 'a video that will not open holds the other phone, and says so');
+s = (await rpc('start_now', { p_token: a.token })).state;
+check(s.running && s.members[1].skip, 'the other one may start without waiting');
+s = (await rpc('wait_say', { p_token: b.token, p_src: s.src.id })).state;
+check(s.running && !s.members[1].skip && !s.members[1].wait, 'and is joined again once the late one is ready');
+check(!(await rpc('trouble', { p_token: b.token, p_what: 'check', p_detail: 'from server-check' })).error, 'faults can be noted');
+
 s = (await rpc('set_src', { p_token: a.token, p_src: { kind: 'live', ref: '{"m":"film","k":"x","d":60}', title: 'f' }, p_pos: 0 })).state;
 check(s.src.kind === 'live' && s.src.by === 0, 'a live film can be put on');
 check((await rpc('ice_servers', { p_token: b.token })).servers.length >= 2, 'phones are told how to find each other');
@@ -82,6 +92,15 @@ second.cast('rtc', { s: s.src.id, k: '1', t: 'want' });
 await sleep(1200);
 check(live.got.some(m => m.event === 'rtc' && m.data.t === 'want'), 'a note goes straight from phone to phone');
 second.close();
+
+const piece = await film({ op: 'pput', token: a.token, src: s.src.id, i: 3 });
+check(piece.url, 'a link for one piece of a film');
+check((await fetch(piece.url, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'x-upsert': 'true' }, body: new Uint8Array(1000) })).ok, 'the piece uploads');
+await film({ op: 'pput', token: a.token, src: s.src.id, done: 3 });
+const there = await film({ op: 'pget', token: b.token, src: s.src.id, from: 0, n: 10 });
+check(there.urls?.length === 1 && there.urls[0].part === 3, 'the other phone finds it');
+check((await film({ op: 'pput', token: b.token, src: s.src.id, i: 4 })).error === 'side', 'only the phone with the film may add pieces');
+check((await film({ op: 'pdrop', token: a.token, src: s.src.id })).gone === 1, 'the piece is removed');
 
 const id = crypto.randomUUID(), bytes = crypto.getRandomValues(new Uint8Array(60000)), size = 100000;
 check((await rpc('film_new', { p_token: a.token, p_id: id, p_name: 'f', p_size: size, p_part_size: 65536, p_parts: 2, p_key: 'aa' })).state.film.key === 'aa', 'film is announced');

@@ -85,6 +85,7 @@ object Core {
         prefs = a.getSharedPreferences("ghunja", Context.MODE_PRIVATE)
         ui.value = Ui(name = prefs.getString("name", "").orEmpty(), lasts = readLasts())
         Wishes.init()
+        Pieces.sweep()
         prefs.getString("sess", null)?.let { s ->
             runCatching { parseSess(JSONObject(s)) }.getOrNull()?.let { sess ->
                 chatFile = prefs.getString("chat", null)?.let { File(it) }
@@ -125,7 +126,7 @@ object Core {
     /** Opens a new session with the same thing at the same minute, when this phone still can. */
     fun resume(l: Last) {
         val live = l.media?.live
-        create(l.media?.takeIf { live == null || (live.mode == LiveRef.FILM && Films.playable(live.key) != null) })
+        create(l.media?.takeIf { live == null || (live.isFilm && Films.playable(live.key) != null) })
     }
 
     fun join(code: String) =
@@ -192,7 +193,7 @@ object Core {
                     "state" -> runCatching { parseSnap(p) }.getOrNull()?.let { accept(it) }
                     "chat" -> runCatching { parseMsg(p) }.getOrNull()?.let { addMsgs(listOf(it)) }
                     "rtc" -> Line.onNote(p)
-                    "hey" -> hey(p.optString("t"))
+                    "hey" -> hey(p.optString("t"), p.optString("s"))
                 }
             }
         }
@@ -237,7 +238,7 @@ object Core {
     private var typedAt = 0L
     private var typingEnds: Job? = null
 
-    private fun hey(what: String) {
+    private fun hey(what: String, src: String) {
         when (what) {
             "typing" -> {
                 ui.update { it.copy(typing = true) }
@@ -249,10 +250,11 @@ object Core {
                 if (visible) buzz()
             }
             "list" -> Wishes.refresh()
+            "blocked" -> throughServer(src)
         }
     }
 
-    fun hint(what: String) { live?.cast("hey", JSONObject().put("t", what)) }
+    fun hint(what: String, src: String = "") { live?.cast("hey", JSONObject().put("t", what).put("s", src)) }
 
     fun typing() {
         val t = SystemClock.elapsedRealtime()
@@ -335,7 +337,35 @@ object Core {
         }
     }
 
-    fun open(m: Media) {
+    private var indirect = "" // the session in which the phones turned out not to reach each other
+
+    fun directFailed() { indirect = ui.value.sess?.token.orEmpty() }
+
+    /** The other phone cannot reach this one: carry on with the same film, sent through the server. */
+    private fun throughServer(srcId: String) {
+        val u = ui.value
+        val src = u.snap?.src ?: return
+        val live = src.live ?: return
+        if (src.id != srcId || src.by != u.sess?.slot || live.mode != LiveRef.FILM) return
+        indirect = u.sess.token
+        open(Media("live", src.ref, src.title, position(u.snap)))
+    }
+
+    /** Notes a fault for whoever repairs the app: technical words only, never titles, names or messages. */
+    fun trouble(what: String, detail: String = "") {
+        val s = ui.value.sess ?: return
+        scope.launch {
+            try {
+                Net.rpc("trouble", JSONObject().put("p_token", s.token).put("p_what", what).put("p_detail", detail).put("p_app", BuildConfig.VERSION_NAME))
+            } catch (_: IOException) {
+            } catch (_: Refused) {
+            }
+        }
+    }
+
+    fun open(asked: Media) {
+        // A film goes straight from phone to phone when that works, and through the server when this session showed it does not.
+        val m = asked.live?.takeIf { it.isFilm }?.let { asked.copy(ref = it.copy(mode = if (indirect == ui.value.sess?.token) LiveRef.PIECES else LiveRef.FILM).text()) } ?: asked
         // A reel opens in Ghunja's Instagram page; the person shares it from there.
         if (m.kind == "reel") { ui.update { it.copy(insta = m.ref) }; return }
         val src = JSONObject().put("kind", m.kind).put("ref", m.ref).put("title", m.title)
@@ -347,12 +377,15 @@ object Core {
         command("act", JSONObject().put("p_src", src.id).put("p_act", what).put("p_pos", pos ?: JSONObject.NULL)) { s ->
             val now = clock.now()
             val playing = when (what) { "play" -> true; "pause" -> false; else -> s.playing }
-            val held = s.members.any { !it.gone && it.wait != null }
+            val held = s.members.any { !it.gone && it.wait != null && !it.skip }
             s.copy(playing = playing, running = playing && !held, pos = pos ?: Sync.target(s.running, s.pos, s.posAt, now), posAt = now)
         }
     }
 
-    fun setWait(src: String, on: Boolean) = command("set_wait", JSONObject().put("p_src", src).put("p_on", on))
+    /** null = ready, "buffer" = loading, "stuck" = it will not open on this phone. */
+    fun setWait(src: String, wait: String?) = command("wait_say", JSONObject().put("p_src", src).put("p_wait", wait ?: JSONObject.NULL))
+    /** Start without waiting any longer; the other phone catches up when it can. */
+    fun startNow() = command("start_now", JSONObject())
     fun goAlone() = command("go_alone", JSONObject())
     fun clearSrc() { keepLast(); command("clear_src", JSONObject()) }
 

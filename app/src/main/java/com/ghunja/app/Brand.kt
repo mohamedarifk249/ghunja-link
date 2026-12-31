@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -222,7 +223,7 @@ fun Snacks(modifier: Modifier = Modifier) {
 @Composable
 fun Scene(modifier: Modifier = Modifier, live: Boolean = false) {
     val s = if (live) steam() else .3f
-    Canvas(modifier.background(C0.dim)) {
+    Canvas(modifier.clipToBounds().background(C0.dim)) {
         val k = size.height / 220f // the table side is always whole; a wider wall just has more night in it
         fun o(x: Float, y: Float) = Offset(x * k, y * k)
         drawCircle(C0.blue.copy(alpha = .35f), 118f * k, o(96f, 72f))

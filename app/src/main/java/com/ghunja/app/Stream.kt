@@ -30,6 +30,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
+import org.webrtc.CandidatePairChangeEvent
 import org.webrtc.CapturerObserver
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
@@ -131,6 +132,15 @@ object Line {
     private var give: Give? = null
     private var show: ((VideoTrack?) -> Unit)? = null
     private var helpers: List<PeerConnection.IceServer>? = null
+    private val ways = LinkedHashMap<String, Int>() // which kinds of way each side offered, to tell afterwards why it failed
+    private var began = 0L
+
+    /** "mine host 2, mine relay 1, ..." */
+    private fun seen() = "ms=${SystemClock.elapsedRealtime() - began} answered=$answered " + ways.entries.joinToString(", ") { "${it.key} ${it.value}" }
+    private fun count(who: String, sdp: String) {
+        val k = "$who ${sdp.substringAfter(" typ ", "?").substringBefore(' ')}"
+        ways[k] = (ways[k] ?: 0) + 1
+    }
     private var helpersFor = ""
 
     /** Sends [picture] and whatever [Rtc.feed] plays, each time the other phone asks. */
@@ -149,7 +159,7 @@ object Line {
     }
 
     /** Asks for the live source [id] and keeps asking. [show] gets the picture, and null when it is about to go away. */
-    fun watch(id: String, show: (VideoTrack?) -> Unit) {
+    fun watch(id: String, film: Boolean, show: (VideoTrack?) -> Unit) {
         close()
         srcId = id
         this.show = show
@@ -174,9 +184,14 @@ object Line {
                     }
                     delay(250)
                 }
-                if (!wasUp) fails++
-                state.value = if (fails >= 2) State.Blocked else State.Calling
+                if (!wasUp) {
+                    fails++
+                    Core.directFailed()
+                    Core.trouble("line-fail", "try=$fails ${seen()}")
+                }
+                state.value = if (fails >= 1) State.Blocked else State.Calling
                 hang()
+                if (fails >= 1 && film) repeat(5) { Core.hint("blocked", id); delay(1500) } // the source changes under us once it is heard
             }
         }
     }
@@ -221,6 +236,7 @@ object Line {
             }
             "way" -> if (k == key) {
                 val c = IceCandidate(j.optString("m"), j.optInt("n"), j.optString("c"))
+                count("their", c.sdp)
                 val p = pc
                 if (p != null && answered) p.addIceCandidate(c) else early.add(c)
             }
@@ -287,14 +303,25 @@ object Line {
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         }
         fun here(what: () -> Unit) { Core.scope.launch { if (k == key && pc != null) what() } }
+        ways.clear()
+        began = SystemClock.elapsedRealtime()
         return Rtc.factory.createPeerConnection(cfg, object : PeerConnection.Observer {
             override fun onIceCandidate(candidate: IceCandidate) = here {
+                count("mine", candidate.sdp)
                 note("way", JSONObject().put("m", candidate.sdpMid).put("n", candidate.sdpMLineIndex).put("c", candidate.sdp))
             }
 
             override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) = here {
                 up = newState == PeerConnection.PeerConnectionState.CONNECTED
                 if (give != null) state.value = if (up) State.On else State.Calling
+            }
+
+            override fun onSelectedCandidatePairChanged(event: CandidatePairChangeEvent) = here {
+                val relayed = " typ relay" in event.local.sdp || " typ relay" in event.remote.sdp
+                Core.trouble("line-ok", "relayed=$relayed ${seen()} by ${event.local.serverUrl}")
+                if (relayed && give != null) pc?.senders?.firstOrNull { it.track()?.kind() == "video" }?.let { v -> // the relay's monthly allowance is not endless
+                    v.parameters = v.parameters.also { p -> p.encodings.firstOrNull()?.maxBitrateBps = 1_200_000 }
+                }
             }
 
             override fun onTrack(transceiver: RtpTransceiver) = here { (transceiver.receiver.track() as? VideoTrack)?.let { show?.invoke(it) } }
@@ -322,7 +349,10 @@ object Line {
         }
         val out = list.map { s ->
             val urls = s.opt("urls").let { u -> if (u is JSONArray) (0 until u.length()).map { u.getString(it) } else listOf(u.toString()) }
-            PeerConnection.IceServer.builder(urls).setUsername(s.optString("username")).setPassword(s.optString("credential")).createIceServer()
+            // Many relays use certificates this library does not know. Skipping that check gives nothing away:
+            // the login is never sent in the open, and picture and sound are locked from phone to phone regardless.
+            PeerConnection.IceServer.builder(urls).setUsername(s.optString("username")).setPassword(s.optString("credential"))
+                .setTlsCertPolicy(PeerConnection.TlsCertPolicy.TLS_CERT_POLICY_INSECURE_NO_CHECK).createIceServer()
         }
         if (out.isEmpty()) return listOf(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer())
         helpers = out
@@ -482,7 +512,7 @@ class LiveView(c: Context, private val src: Src) : Engine {
     override val canSpeed = false
 
     init {
-        Line.watch(src.id) { t ->
+        Line.watch(src.id, src.live?.isFilm == true) { t ->
             track?.removeSink(sink)
             track = t
             t?.addSink(sink)

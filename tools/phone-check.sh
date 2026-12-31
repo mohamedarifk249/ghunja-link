@@ -31,7 +31,8 @@ tap "يلا نحضر"; shot 04-who
 tap "=رحو"; shot 05-home 3
 adb shell input swipe 540 1700 540 700 300; shot 06-home-below 1
 adb shell input swipe 540 700 540 1700 300; sleep 1
-tap "الكل"; shot 07-wishes
+tap "اكتبي فلم"; sleep 1; adb shell input text "Soul"; adb shell input keyevent 66; sleep 1; adb shell input keyevent 4; sleep 1
+tap "=الكل"; shot 07-wishes
 adb shell input keyevent 4; sleep 1
 tap "ادخلي جلسة"; shot 08-join
 adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 1
@@ -47,6 +48,38 @@ shot 12-youtube 12
 tap "اكتبي رسالة"; shot 13-keyboard 2
 adb shell input keyevent 4; sleep 1
 tap "كبّري الشاشة"; shot 14-wide 4
+tap "صغّر الشاشة"; sleep 2
+
+# ---- the relay, and a film sent through the server, both ways ----
+node tools/relay-check.mjs >> $notes 2>&1
+(sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg) > /dev/null 2>&1
+ffmpeg -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=25 -f lavfi -i "sine=frequency=440:sample_rate=44100" -t 180 \
+  -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 128k /tmp/film.mp4 2>> $notes
+# from anywhere in a session back to the home screen
+leave() {
+  for _ in 1 2 3 4 5; do
+    dump
+    grep -q "تطلعي من الجلسة" /tmp/u.xml && { tap "=اطلعي"; sleep 3; return; }
+    adb shell input keyevent 4; sleep 2
+  done
+}
+code() { dump; python3 -c "
+import re; s=open('/tmp/u.xml',encoding='utf-8').read(); m=re.search(r'كود الجلسة ((?:\w ){3}\w)\"',s); print(m.group(1).replace(' ','') if m else '')"; }
+leave
+node tools/pieces.mjs host /tmp/film.mp4 > shots/pieces-host.txt 2>&1 &
+sleep 6
+adb shell am start -a android.intent.action.VIEW -d "ghunja://join/$(sed -n 's/.*code \(....\)$/\1/p' shots/pieces-host.txt)" -n $APP/.MainActivity > /dev/null
+sleep 3; tap "=ادخلي"; shot 15-pieces-coming 6; shot 16-pieces-playing 25
+wait $!
+leave
+tap "افتحي جلسة"; sleep 6
+node tools/pieces.mjs watch "$(code)" > shots/pieces-watch.txt 2>&1 &
+sleep 4
+d=/storage/emulated/0/Android/data/$APP/files
+adb shell mkdir -p $d; adb push /tmp/film.mp4 $d/film.mp4 > /dev/null
+adb shell am start -a android.intent.action.SEND -t video/mp4 --eu android.intent.extra.STREAM file://$d/film.mp4 -n $APP/.MainActivity > /dev/null
+shot 17-sending 12; shot 18-sending-pieces 30
+wait $!
 adb logcat -d -b crash > shots/crash.txt
 adb logcat -d | grep -E "ghunja|AndroidRuntime" | tail -300 > shots/log.txt
 exit 0

@@ -10,7 +10,9 @@ import android.os.SystemClock
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -35,6 +37,13 @@ interface Engine {
     val title: String get() = ""
     /** Why it failed, in words the person can use. Empty = no special reason known. */
     val trouble: String get() = ""
+    /** Taps belong to the picture itself for now: YouTube has something to press, or an advert is on. */
+    val raw: Boolean get() = false
+    val ad: Boolean get() = false
+    /** How long the first picture may take before the other person is told that it will not come. */
+    val patience: Long get() = 25_000
+    /** YouTube wants the person to sign in before it plays. */
+    val login: Boolean get() = false
     /** Width / height, once known. */
     val shape: Float get() = 16f / 9f
 
@@ -74,7 +83,7 @@ suspend fun drive(e: Engine, srcId: String, onTick: (position: Double, countdown
             if (s == null || s.src?.id != srcId) return
             val t = SystemClock.elapsedRealtime()
             val now = Core.clock.now()
-            val running = s.running && !u.offline && Core.visible // nobody watches a film with Ghunja in the background
+            val running = s.running && !u.offline && Core.visible // nobody watches a film with the app in the background
             val count = Sync.countdown(running, s.posAt, now)
             val dur = e.duration()
             var target = Sync.target(s.running, s.pos, s.posAt, now)
@@ -92,8 +101,12 @@ suspend fun drive(e: Engine, srcId: String, onTick: (position: Double, countdown
             val myWait = u.me?.wait
             if (ready) badSince = 0 else if (badSince == 0L) badSince = t
             if (t - saidAt > 1200) {
-                if (ready && (myWait == "load" || myWait == "buffer")) { saidAt = t; Core.setWait(srcId, false) }
-                if (!ready && e.phase != Phase.Failed && myWait == null && s.playing && t - badSince > 1500) { saidAt = t; Core.setWait(srcId, true) }
+                val late = e.phase == Phase.Failed || (!placed && !e.ad && t - badSince > e.patience)
+                when {
+                    ready -> if (myWait != null && myWait != "offline") { saidAt = t; Core.setWait(srcId, null) }
+                    late -> if (myWait != "stuck") { saidAt = t; Core.setWait(srcId, "stuck") }
+                    myWait == null && s.playing && t - badSince > 1500 -> { saidAt = t; Core.setWait(srcId, "buffer") }
+                }
             }
 
             when {
@@ -136,7 +149,8 @@ fun engineFor(c: Context, src: Src, start: Double): Engine? = when (src.kind) {
     "film" -> Films.playable(src.ref)?.let { FilePlayer(c, it) }
     "live" -> src.live?.let { l ->
         when {
-            src.by != Core.ui.value.sess?.slot -> LiveView(c, src)
+            src.by != Core.ui.value.sess?.slot -> if (l.mode == LiveRef.PIECES) PieceView(c, src) else LiveView(c, src)
+            l.mode == LiveRef.PIECES -> Films.playable(l.key)?.let { PieceFilm(c, src, it) }
             l.mode == LiveRef.FILM -> Films.playable(l.key)?.let { FilePlayer(c, it, FilmOut(c, src.id)) }
             l.mode == LiveRef.INSTA -> LiveWeb(c)
             else -> Shown(c)
@@ -219,8 +233,12 @@ fun webView(c: Context) = WebView(c).apply {
     settings.allowContentAccess = false
 }
 
-/** YouTube's own player, used through its public API. */
-class YouTube(c: Context, id: String, start: Double) : Engine {
+/**
+ * YouTube. The video's own page is used first: it plays where the embedded player is refused, keeps the person's login,
+ * and can be told to stay light on a weak network. If it does not start, the embedded player gets its turn.
+ * Both answer to the same calls, so the rest of the class does not care which one is on.
+ */
+class YouTube(c: Context, private val id: String, private val start: Double) : Engine {
     private val main = Handler(Looper.getMainLooper())
     private val web = webView(c)
     private var state = -1
@@ -232,13 +250,27 @@ class YouTube(c: Context, id: String, start: Double) : Engine {
     private var orderedAt = 0L
     private var error = 0
     private var sound = false
+    private var embedded = false
+    private var alive = true
+    private var since = SystemClock.elapsedRealtime()
+    private var answer = ""     // YouTube's own word on whether this video may play here
+    private var stalls = 0
+    private var asked = 0
+    private var top = if (Films.metered()) 1 else 0
+    private var calm = 0L       // when the picture last stood still for lack of data
 
+    override var ad = false; private set
     override var title = ""; private set
     override var onOutside: ((Boolean) -> Unit)? = null
     override val view: View get() = web
     override val canSpeed = false
+    override val raw get() = ad || !played
+    override val login get() = !played && answer == "LOGIN_REQUIRED"
 
     init {
+        // The plain browser name: YouTube treats an app's built-in browser as second class.
+        web.settings.userAgentString = web.settings.userAgentString.replace("; wv", "").replace(Regex("""Version/\d+\.\d+ """), "")
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         web.addJavascriptInterface(object {
             @JavascriptInterface fun tick(p: Double, d: Double, s: Int, t: String?) {
                 main.post {
@@ -247,22 +279,54 @@ class YouTube(c: Context, id: String, start: Double) : Engine {
                     changed(s)
                 }
             }
-            @JavascriptInterface fun failed(code: Int) { main.post { error = code } }
+            @JavascriptInterface fun failed(code: Int) { main.post { if (embedded) { error = code; Core.trouble("yt-error", "$code") } } }
+            @JavascriptInterface fun info(showsAd: Boolean, says: String?) { main.post { ad = showsAd; answer = says.orEmpty() } }
         }, "Ghunja")
+        web.webChromeClient = WebChromeClient()
         web.webViewClient = object : WebViewClient() {
             // Taps on the logo or title would leave the player; the session stays here instead.
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = request.isForMainFrame
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+                request.isForMainFrame && (embedded || !request.url.toString().contains(id))
         }
-        // YouTube asks embedded players to identify the app by this address.
-        val origin = "https://com.ghunja.app"
-        web.loadDataWithBaseURL(origin, page(id, start.toInt(), origin), "text/html", "utf-8", null)
+        web.loadUrl("https://m.youtube.com/watch?v=$id&t=${start.toInt()}s")
+        main.postDelayed(::watch, 300)
+    }
+
+    /** Takes hold of the page once its player exists, and moves on to the embedded one when nothing starts. */
+    private fun watch() {
+        if (!alive) return
+        val t = SystemClock.elapsedRealtime()
+        if (!embedded && !played) js(hook(id, LEVELS[top]))
+        if (!played && !ad && t - since > 18_000) {
+            Core.trouble("yt-late", "embedded=$embedded state=$state title=${title.isNotEmpty()} says=$answer level=${LEVELS[top]}")
+            since = t
+            // Waiting for the person to sign in: look again every now and then before trying another way.
+            if (embedded || !login || ++asked > 6) embedded = !embedded
+            state = -1
+            answer = ""
+            if (embedded) web.loadDataWithBaseURL(ORIGIN, page(id, start.toInt()), "text/html", "utf-8", null)
+            else web.loadUrl("https://m.youtube.com/watch?v=$id&t=${start.toInt()}s")
+        }
+        // Standing still for lack of data again and again: ask for a lighter picture.
+        if (played && !ad && !embedded) {
+            if (state != 3) calm = t
+            else if (t - calm > 2500) {
+                calm = t
+                if (++stalls >= 2 && top < LEVELS.lastIndex) { top++; stalls = 0; js("p.setPlaybackQualityRange('tiny','${LEVELS[top]}')"); Core.trouble("yt-lighter", LEVELS[top]) }
+            }
+        }
+        main.postDelayed(::watch, 500)
     }
 
     private fun changed(s: Int) {
         if (s == state) return
         val before = state
         state = s
-        if (s == 1) played = true
+        if (s == 1 && !played) {
+            played = true
+            calm = SystemClock.elapsedRealtime()
+            Core.trouble("yt-ok", "embedded=$embedded ms=${calm - since} level=${LEVELS[top]}")
+        }
         val settled = SystemClock.elapsedRealtime() - orderedAt > 1200
         if (settled && before == 1 && s == 2 && wantPlay) { wantPlay = false; onOutside?.invoke(false) }
         if (settled && before == 2 && s == 1 && !wantPlay) { wantPlay = true; onOutside?.invoke(true) }
@@ -278,8 +342,9 @@ class YouTube(c: Context, id: String, start: Double) : Engine {
     override val phase: Phase
         get() = when {
             error != 0 -> Phase.Failed
-            state == 0 -> Phase.Ended
+            state == 0 && !ad -> Phase.Ended
             !played -> Phase.Loading
+            ad -> Phase.Buffering
             state == 1 || state == 2 -> Phase.Ready
             else -> Phase.Buffering
         }
@@ -296,11 +361,11 @@ class YouTube(c: Context, id: String, start: Double) : Engine {
         if (wantPlay == play && (t - orderedAt < 1500 || (state == 1) == play)) return
         wantPlay = play
         orderedAt = t
-        js(if (play) "p.playVideo()" else "p.pauseVideo()")
+        if (!ad) js(if (play) "p.playVideo()" else "p.pauseVideo()") // an advert runs its own course
     }
 
     override fun play() {
-        if (!sound) { sound = true; js("p.unMute();p.setVolume(100)") }
+        if (!sound && played) { sound = true; js("p.unMute();p.setVolume(100)") }
         order(true)
     }
 
@@ -314,10 +379,36 @@ class YouTube(c: Context, id: String, start: Double) : Engine {
         js("p.seekTo($to,true)")
     }
 
-    override fun release() { web.loadUrl("about:blank"); (web.parent as? ViewGroup)?.removeView(web); web.destroy() }
+    override fun release() {
+        alive = false
+        web.loadUrl("about:blank")
+        (web.parent as? ViewGroup)?.removeView(web)
+        web.destroy()
+    }
 
     private companion object {
-        fun page(id: String, start: Int, origin: String) = """
+        // YouTube asks embedded players to identify the app by this address.
+        const val ORIGIN = "https://com.ghunja.app"
+        val LEVELS = listOf("large", "medium", "small", "tiny") // 480, 360, 240 and 144 lines
+
+        /** Runs inside the video's own page: the player fills the frame, and reports as the embedded one does. */
+        fun hook(id: String, level: String) = """
+if(!window.__g&&location.hostname.indexOf('youtube.com')>=0){var m=document.getElementById('movie_player');if(m&&m.getPlayerState){window.__g=1;window.p=m;
+var s=document.createElement('style');s.textContent='html,body{overflow:hidden!important;background:#000!important}body>*:not(#player-container-id){visibility:hidden!important}'
++'#player-container-id{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;z-index:9999!important;transform:none!important;background:#000!important}'
++'#player,#movie_player{position:absolute!important;inset:0!important;width:100%!important;height:100%!important}'
++'#player-container-id,#player,#movie_player{min-height:0!important;max-height:none!important;padding:0!important;margin:0!important;box-sizing:border-box!important}'
++'.html5-video-container{position:absolute!important;inset:0!important;width:100%!important;height:100%!important}'
++'video.html5-main-video{left:0!important;top:0!important;width:100%!important;height:100%!important;object-fit:contain!important;transform:none!important}'
++'.ytp-unmute{display:none!important}';
+document.documentElement.appendChild(s);window.dispatchEvent(new Event('resize'));
+m.mute();if(m.setPlaybackQualityRange)m.setPlaybackQualityRange('tiny','$level');m.playVideo();
+setInterval(function(){try{var d=m.getVideoData()||{},ad=/ad-showing|ad-interrupting/.test(m.className),st=m.getPlayerState();
+if(!ad&&d.video_id&&d.video_id!='$id'){m.pauseVideo();st=0}
+var r=m.getPlayerResponse&&m.getPlayerResponse(),w=r&&r.playabilityStatus?r.playabilityStatus.status:'';
+Ghunja.info(ad,w||'');Ghunja.tick(m.getCurrentTime()||0,m.getDuration()||0,ad?3:st,d.title||'')}catch(e){}},250)}}"""
+
+        fun page(id: String, start: Int) = """
 <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <style>html,body,#p{margin:0;width:100%;height:100%;background:#000;overflow:hidden;border:0}</style></head>
@@ -325,7 +416,7 @@ class YouTube(c: Context, id: String, start: Double) : Engine {
 var p;
 function onYouTubeIframeAPIReady(){
   p=new YT.Player('p',{width:'100%',height:'100%',videoId:'$id',
-    playerVars:{autoplay:1,mute:1,controls:0,disablekb:1,fs:0,playsinline:1,rel:0,start:$start,origin:'$origin'},
+    playerVars:{autoplay:1,mute:1,controls:0,disablekb:1,fs:0,playsinline:1,rel:0,start:$start,origin:'$ORIGIN'},
     events:{onReady:function(){p.mute();p.playVideo();setInterval(tick,250)},onStateChange:tick,onError:function(e){Ghunja.failed(e.data||1)}}});
 }
 function tick(){try{var d=p.getVideoData();Ghunja.tick(p.getCurrentTime()||0,p.getDuration()||0,p.getPlayerState(),d?d.title:'')}catch(e){}}

@@ -183,4 +183,9 @@ class LogicTest {
         assertFalse(onlyEmoji("123"))
         assertFalse(onlyEmoji(""))
     }
+
+    @Test fun filmModes() {
+        assertTrue(LiveRef(LiveRef.PIECES).isFilm && LiveRef(LiveRef.FILM).isFilm)
+        assertFalse(LiveRef(LiveRef.SCREEN).isFilm || LiveRef(LiveRef.INSTA).isFilm)
+    }
 }
